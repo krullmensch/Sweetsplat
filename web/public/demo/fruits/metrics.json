@@ -1,0 +1,23 @@
+{
+ "Apfel": {
+  "psnr_full": 28.67,
+  "psnr_fg": 26.31,
+  "ssim": 0.9747,
+  "mask_iou": 0.9864,
+  "bg_leak_mean": 0.0042
+ },
+ "Banane": {
+  "psnr_full": 32.62,
+  "psnr_fg": 26.36,
+  "ssim": 0.9879,
+  "mask_iou": 0.9939,
+  "bg_leak_mean": 0.001
+ },
+ "Birne": {
+  "psnr_full": 27.29,
+  "psnr_fg": 21.36,
+  "ssim": 0.9643,
+  "mask_iou": 0.9489,
+  "bg_leak_mean": 0.0027
+ }
+}

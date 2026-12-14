@@ -1,0 +1,31 @@
+# Static hosting of the studio on a VPS (browser-mode build, no backend).
+#
+#   cd web && npm run build:static
+#   rsync -a dist/ vps:/var/www/mvsplat/
+#
+# Replace the hostname. Caddy obtains and renews the TLS certificate
+# automatically; HTTPS is required because WebGPU only exists in secure contexts.
+#
+# No COOP/COEP headers needed: the trainer is single-threaded WASM (no
+# SharedArrayBuffer / wasm threads).
+
+studio.example.com {
+	root * /var/www/mvsplat
+	encode zstd gzip
+
+	# .wasm must be served as application/wasm for streaming compilation.
+	@wasm path *.wasm
+	header @wasm Content-Type application/wasm
+
+	# Vite emits content-hashed files under /assets: cache forever.
+	@hashed path /assets/*
+	header @hashed Cache-Control "public, max-age=31536000, immutable"
+
+	# index.html and demo data must revalidate so new deployments show up.
+	@dynamic not path /assets/*
+	header @dynamic Cache-Control "no-cache"
+
+	# SPA fallback: unknown paths serve index.html.
+	try_files {path} /index.html
+	file_server
+}

@@ -1,0 +1,22 @@
+{
+  "size": 128,
+  "bg": [
+    0.2,
+    0.35,
+    0.5
+  ],
+  "cameras": [
+    {
+      "yaw_deg": 35.0,
+      "pitch_deg": 20.0,
+      "distance": 2.4,
+      "fov_deg": 48.0
+    },
+    {
+      "yaw_deg": -120.0,
+      "pitch_deg": -35.0,
+      "distance": 2.0,
+      "fov_deg": 40.0
+    }
+  ]
+}

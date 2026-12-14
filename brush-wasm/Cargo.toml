@@ -1,0 +1,101 @@
+[package]
+name = "mvsplat-wasm"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# Brush (pinned rev): differentiable splat rasterizer + fused L1/SSIM loss kernels.
+brush-render = { git = "https://github.com/ArthurBrussee/brush", rev = "d43bd1e6b232c4d85112bdf7ad1c317b3973915e" }
+brush-loss = { git = "https://github.com/ArthurBrussee/brush", rev = "d43bd1e6b232c4d85112bdf7ad1c317b3973915e" }
+# Same burn as Brush (git main, resolved by the copied Cargo.lock). No default
+# features: burn's default set pulls crates that do not build for wasm32.
+burn = { git = "https://github.com/tracel-ai/burn", branch = "main", default-features = false, features = [
+    "std",
+    "autodiff",
+    "wgpu",
+    "fusion",
+] }
+burn-wgpu = { git = "https://github.com/tracel-ai/burn", branch = "main", features = ["exclusive-memory-only"] }
+glam = "0.33"
+serde = { version = "1.0.215", default-features = false, features = ["derive", "std"] }
+
+# JS bindings (src/wasm.rs) and browser runtime glue.
+[target.'cfg(target_family = "wasm")'.dependencies]
+wasm-bindgen = "0.2.100"
+getrandom = { version = "0.4", features = ["wasm_js"] }
+getrandom_03 = { package = "getrandom", version = "0.3", features = ["wasm_js"] }
+serde-wasm-bindgen = "0.6"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+console_error_panic_hook = "0.1"
+
+[dev-dependencies]
+tokio = { version = "1.42.0", default-features = false, features = ["macros", "rt"] }
+png = "0.18"
+
+[workspace]
+members = [".", "studio"]
+default-members = [".", "studio"]
+
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = [
+    "-Oz",
+    "--converge",
+    "--enable-bulk-memory",
+    "--enable-nontrapping-float-to-int",
+]
+
+[profile.dev]
+debug = false
+
+[profile.release]
+debug = false
+codegen-units = 16
+
+[patch.crates-io]
+wgpu                 = { git = "https://github.com/ArthurBrussee/wgpu", branch = "fix/webgpu-errors-v30.0.1" }
+wgpu-core            = { git = "https://github.com/ArthurBrussee/wgpu", branch = "fix/webgpu-errors-v30.0.1" }
+wgpu-hal             = { git = "https://github.com/ArthurBrussee/wgpu", branch = "fix/webgpu-errors-v30.0.1" }
+wgpu-types           = { git = "https://github.com/ArthurBrussee/wgpu", branch = "fix/webgpu-errors-v30.0.1" }
+naga                 = { git = "https://github.com/ArthurBrussee/wgpu", branch = "fix/webgpu-errors-v30.0.1" }
+
+# burn's pinned cubecl rev plus fixes for the wasm build and an abort at exit on macOS.
+[patch."https://github.com/tracel-ai/cubecl"]
+cubecl                 = { git = "https://github.com/ArthurBrussee/cubecl", branch = "brush/fixes-68fff47" }
+cubecl-common          = { git = "https://github.com/ArthurBrussee/cubecl", branch = "brush/fixes-68fff47" }
+cubecl-core            = { git = "https://github.com/ArthurBrussee/cubecl", branch = "brush/fixes-68fff47" }
+cubecl-cpp             = { git = "https://github.com/ArthurBrussee/cubecl", branch = "brush/fixes-68fff47" }
+cubecl-cpu             = { git = "https://github.com/ArthurBrussee/cubecl", branch = "brush/fixes-68fff47" }
+cubecl-cuda            = { git = "https://github.com/ArthurBrussee/cubecl", branch = "brush/fixes-68fff47" }
+cubecl-environment     = { git = "https://github.com/ArthurBrussee/cubecl", branch = "brush/fixes-68fff47" }
+cubecl-hip             = { git = "https://github.com/ArthurBrussee/cubecl", branch = "brush/fixes-68fff47" }
+cubecl-ir              = { git = "https://github.com/ArthurBrussee/cubecl", branch = "brush/fixes-68fff47" }
+cubecl-llvm            = { git = "https://github.com/ArthurBrussee/cubecl", branch = "brush/fixes-68fff47" }
+cubecl-macros          = { git = "https://github.com/ArthurBrussee/cubecl", branch = "brush/fixes-68fff47" }
+cubecl-macros-internal = { git = "https://github.com/ArthurBrussee/cubecl", branch = "brush/fixes-68fff47" }
+cubecl-metal           = { git = "https://github.com/ArthurBrussee/cubecl", branch = "brush/fixes-68fff47" }
+cubecl-monitoring      = { git = "https://github.com/ArthurBrussee/cubecl", branch = "brush/fixes-68fff47" }
+cubecl-opt             = { git = "https://github.com/ArthurBrussee/cubecl", branch = "brush/fixes-68fff47" }
+# Vendored with a browser autotune fallback (see vendor/cubecl-runtime/VENDORED.md).
+cubecl-runtime         = { path = "vendor/cubecl-runtime" }
+cubecl-server          = { git = "https://github.com/ArthurBrussee/cubecl", branch = "brush/fixes-68fff47" }
+cubecl-spirv           = { git = "https://github.com/ArthurBrussee/cubecl", branch = "brush/fixes-68fff47" }
+cubecl-std             = { git = "https://github.com/ArthurBrussee/cubecl", branch = "brush/fixes-68fff47" }
+cubecl-tile            = { git = "https://github.com/ArthurBrussee/cubecl", branch = "brush/fixes-68fff47" }
+cubecl-wgpu            = { git = "https://github.com/ArthurBrussee/cubecl", branch = "brush/fixes-68fff47" }
+cubecl-zspace          = { git = "https://github.com/ArthurBrussee/cubecl", branch = "brush/fixes-68fff47" }
+
+# Vendored brush-render with WebGPU binding-limit fixes (see vendor/brush-render/VENDORED.md).
+# Patching the git source makes brush-loss use it too.
+# The fork's own crates reference cubecl-runtime by path inside the fork, so
+# patch that source too.
+[patch."https://github.com/ArthurBrussee/cubecl"]
+cubecl-runtime = { path = "vendor/cubecl-runtime" }
+
+[patch."https://github.com/ArthurBrussee/brush"]
+brush-render = { path = "vendor/brush-render" }

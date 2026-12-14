@@ -1,0 +1,101 @@
+[package]
+authors = ["louisfd <louisfd94@gmail.com>", "Nathaniel Simard"]
+categories = ["science"]
+description = "The runtime API of CubeCL: clients, devices, handles and everything a kernel launch needs."
+edition = "2024"
+keywords = ["deep-learning", "machine-learning", "data"]
+license = "MIT OR Apache-2.0"
+name = "cubecl-runtime"
+readme = "README.md"
+repository = "https://github.com/tracel-ai/cubecl/tree/main/crates/cubecl-runtime"
+rust-version = "1.95"
+version = "0.12.0-pre.2"
+
+
+[lints.rust]
+
+
+[features]
+autotune-checks = []
+persistence = ["std", "cubecl-environment/persistence"]
+# The native caches on SQLite instead of Turso; see `cubecl-environment`.
+channel-cell = []
+channel-mpsc = []
+channel-mutex = []
+default = [
+    "std",
+    "channel-mutex",
+    "channel-mpsc",
+    "channel-cell",
+    "persistence",
+    "cubecl-common/default",
+]
+exclusive-memory-only = []
+profile-tracy = ["dep:tracy-client"]
+rusqlite = ["persistence", "cubecl-environment/rusqlite"]
+std = [
+    "cubecl-common/std",
+    "cubecl-environment/std",
+    "toml",
+    "thiserror/std",
+    "dep:md-5",
+]
+tokio = ["cubecl-environment/tokio"]
+
+tracing = ["dep:tracing", "cubecl-common/tracing", "cubecl-ir/tracing"]
+
+[dependencies]
+# Runtime Deps
+log = { version = "^0.4.22", default-features = false }
+tracing = { version = "^0.1.43", features = ["attributes"], default-features = false, optional = true }
+
+bytemuck = { version = "1.16.1" }
+cfg-if = { version = "1.0.0" }
+# `serde` and `hash` are needed unconditionally (StableHash in id/kernel/
+# compiler, PartialEq on BenchmarkComputations) — not just by the persistent
+# cache, so they can't live only in the desktop target section below.
+cubecl-common = { git = "https://github.com/ArthurBrussee/cubecl", branch = "brush/fixes-68fff47", features = ["serde", "hash"], default-features = false }
+cubecl-environment = { git = "https://github.com/ArthurBrussee/cubecl", branch = "brush/fixes-68fff47", default-features = false }
+cubecl-ir = { git = "https://github.com/ArthurBrussee/cubecl", branch = "brush/fixes-68fff47", features = ["serde"], default-features = false }
+cubecl-monitoring = { git = "https://github.com/ArthurBrussee/cubecl", branch = "brush/fixes-68fff47", default-features = false }
+cubecl-zspace = { git = "https://github.com/ArthurBrussee/cubecl", branch = "brush/fixes-68fff47", default-features = false }
+
+derive-new = { version = "0.7.0", default-features = false }
+derive_more = { version = "2", features = ["not", "add", "mul", "add_assign", "mul_assign", "display", "debug", "from", "into", "eq"], default-features = false }
+hashbrown = { version = "0.17" }
+itertools = { version = "0.15", features = ["use_alloc"], default-features = false }
+num-traits = { version = "0.2.19", features = ["libm"], default-features = false }
+pliron = { version = "0.20.0", default-features = false }
+serde = { version = "1.0.204", features = ["derive", "alloc", "derive"], default-features = false }
+smallvec = { version = "1", features = ["union", "const_generics", "const_new"] }
+toml = { version = "1", optional = true }
+# The MD5 of the kernel source texts, for the source directory of the debug data.
+md-5 = { version = "0.11", optional = true }
+
+foldhash = { version = "0.2", default-features = false }
+thiserror = { version = "2", default-features = false }
+
+futures-util = { version = "0.3.32", features = ["alloc"], default-features = false }
+
+# Persistent cache deps - has to match the cfg(std_io) cfg.
+[target.'cfg(any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "android"))'.dependencies]
+cubecl-common = { git = "https://github.com/ArthurBrussee/cubecl", branch = "brush/fixes-68fff47", features = ["serde", "hash"], default-features = false }
+cubecl-environment = { git = "https://github.com/ArthurBrussee/cubecl", branch = "brush/fixes-68fff47", default-features = false }
+serde_json = { version = "1.0.119", features = ["std"], default-features = false }
+
+# Tracy if enabled.
+tracy-client = { version = "0.18.0", optional = true }
+
+# The tuner resolves async autotune samples on the browser event loop.
+[target.'cfg(target_family = "wasm")'.dependencies]
+wasm-bindgen-futures = { version = "0.4.45" }
+
+[dev-dependencies]
+rand = { version = "0.10.0", features = ["std_rng", "thread_rng"], default-features = false }
+serde_json = { version = "1.0.119", features = ["std"], default-features = false }
+serial_test = { version = "4" }
+tempfile = { version = "3.20" }
+test-log = { version = "^0.2", features = ["trace"], default-features = false }
+
+[build-dependencies]
+cfg_aliases = { version = "0.2.2" }

@@ -1,0 +1,24 @@
+{
+  "views": [
+    "apfel",
+    "banane",
+    "birne"
+  ],
+  "resolutions": [
+    96
+  ],
+  "hull": {
+    "resolution": 160,
+    "num_splats": 3000,
+    "coverage_pct": [
+      97.67,
+      96.28,
+      93.31
+    ],
+    "counts_per_view": [
+      1191,
+      1061,
+      748
+    ]
+  }
+}

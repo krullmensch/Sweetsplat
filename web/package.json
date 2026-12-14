@@ -1,0 +1,34 @@
+{
+  "name": "multiview-splat-studio",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "VITE_ENGINE=server vite build",
+    "build:static": "VITE_ENGINE=browser vite build",
+    "preview": "vite preview",
+    "check": "svelte-check --tsconfig ./tsconfig.json"
+  },
+  "dependencies": {
+    "@sparkjsdev/spark": "^2.4.0",
+    "bits-ui": "^2.24.1",
+    "clsx": "^2.1.1",
+    "lucide-svelte": "^1.0.1",
+    "tailwind-merge": "^3.3.1",
+    "three": "^0.187.0",
+    "three-viewport-gizmo": "^2.2.0"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "*",
+    "@tailwindcss/vite": "^4.3.5",
+    "@tsconfig/svelte": "^5.0.4",
+    "@types/three": "^0.187.0",
+    "svelte": "^5.57.2",
+    "svelte-check": "^4.3.0",
+    "tailwindcss": "^4.3.5",
+    "tslib": "^2.8.1",
+    "typescript": "^5.9.0",
+    "vite": "^8.3.3"
+  }
+}

@@ -1,0 +1,53 @@
+[package]
+name = "brush-render"
+# Workspace-inherited keys resolved from Brush's root manifest at
+# d43bd1e6b232c4d85112bdf7ad1c317b3973915e (see VENDORED.md).
+edition = "2024"
+version = "1.0.0"
+license = "Apache-2.0"
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+[dependencies]
+brush-cube = { git = "https://github.com/ArthurBrussee/brush", rev = "d43bd1e6b232c4d85112bdf7ad1c317b3973915e" }
+brush-scan = { git = "https://github.com/ArthurBrussee/brush", rev = "d43bd1e6b232c4d85112bdf7ad1c317b3973915e" }
+brush-sort = { git = "https://github.com/ArthurBrussee/brush", rev = "d43bd1e6b232c4d85112bdf7ad1c317b3973915e" }
+
+# WebGPU everywhere. On macOS you can opt into native MSL with
+# `brush-cube/metal` (see that crate's manifest for why it is not on by
+# default). We still avoid Vulkan on Linux/Windows after the crashes in
+# #423 / #395.
+burn = { git = "https://github.com/tracel-ai/burn", branch = "main", default-features = false, features = [
+    'std',
+    'optim',
+    'extension',
+    'cubecl',
+    'fusion',
+    "wgpu",
+    "autodiff",
+] }
+burn-wgpu = { git = "https://github.com/tracel-ai/burn", branch = "main", features = [
+    "exclusive-memory-only",
+] }
+burn-cubecl = { git = "https://github.com/tracel-ai/burn", branch = "main" }
+burn-fusion = { git = "https://github.com/tracel-ai/burn", branch = "main" }
+
+glam = { version = "0.33", features = ["serde"] }
+clap = { version = "4.5.23", features = ["derive"] }
+serde = { version = "1.0.215", default-features = false, features = [
+    "derive",
+    "alloc",
+] }
+tracing = "0.1.41"
+log = "0.4.22"
+bytemuck = "1.20"
+
+[features]
+debug-validation = []
+
+[dev-dependencies]
+assert_approx_eq = "1.1.0"
+tokio = { version = "1.42.0", default-features = false, features = ["macros", "rt", "sync"] }
+wasm-bindgen-test = "0.3"
+
+[target.'cfg(target_family = "wasm")'.dev-dependencies]
+getrandom = { version = "0.4", features = ["wasm_js"] }

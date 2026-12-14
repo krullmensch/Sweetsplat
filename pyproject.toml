@@ -1,0 +1,35 @@
+[build-system]
+requires = ["hatchling>=1.21"]
+build-backend = "hatchling.build"
+
+[project]
+name = "multiview-splat"
+version = "0.1.0"
+description = "Viewpoint-dependent 3D Gaussian Splats from 2..N 2D images via 3D Visual Hull dispersion and Degree-3 SH"
+readme = "README.md"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+  "torch>=2.4",
+  "numpy>=1.26",
+  "pillow>=10.0",
+  "pillow-heif>=0.18",
+  "pyyaml>=6.0",
+  "fastapi>=0.115",
+  "uvicorn[standard]>=0.32",
+  "python-multipart>=0.0.12",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.0",
+  "httpx>=0.28",
+]
+
+[project.scripts]
+mvsplat = "multiview_splat.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/multiview_splat"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,54 @@
+views:
+  - image: ../examples/fruits/apfel.png
+    name: Apfel
+  - image: ../examples/fruits/banane.png
+    name: Banane
+  - image: ../examples/fruits/birne.png
+    name: Birne
+
+camera:
+  preset: azimuth
+  distance: 2.4
+  fov_deg: 48.0
+  pitch_deg: 0.0
+  yaw_offset_deg: 0.0
+
+ingest:
+  align_mode: height
+  padding_frac: 0.10
+  alpha_threshold: 0.5
+
+init:
+  num_splats: 10000
+  style: staggered
+  depth_spread: 0.95
+  ray_depth_samples: 96
+  hull_radius: 1.35
+  hull_margin_px: 1.8
+  sh_degree: 3
+  sh_init_ridge: 0.01
+  initial_opacity: 0.78
+  scale_factor: 1.15
+
+optimize:
+  stages:
+    - resolution: 128
+      steps: 250
+    - resolution: 256
+      steps: 350
+  bg_mode: any
+  w_alpha_bg: 4.0
+  w_scale_reg: 3.0
+  max_scale: 0.036
+  max_anisotropy: 2.5
+  w_mid_bounds: 0.05
+  w_depth_anchor: 0.035
+  seed: 42
+  device: auto
+
+export:
+  ply_coord_system: colmap
+  preview_resolution: 384
+  preview_bg: checker
+  turntable_frames: 24
+  turntable_fps: 8
