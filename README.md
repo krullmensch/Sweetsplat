@@ -46,7 +46,15 @@ The first version was a PyTorch prototype at about 376 ms per training step on A
 
 ### 1. Install
 
-You need:
+**Download (easiest).** Get `Sweetsplat-<version>-macos-arm64.zip` from the [latest release](https://github.com/krullmensch/Sweetsplat/releases/latest), unzip it and drag `Sweetsplat.app` into Applications. It includes Python and every dependency (about 1 GB unpacked) and needs macOS 14+ on Apple Silicon. The app is not notarized, so macOS blocks the first launch. Open it anyway under System Settings → Privacy & Security → **Open Anyway**, or run:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/Sweetsplat.app
+```
+
+The first launch takes a little longer. Uploads and jobs go to `~/Library/Application Support/Sweetsplat`. Install `ffmpeg` (`brew install ffmpeg`) if you want MP4/WebM videos.
+
+**Build from source.** You need:
 
 - macOS on Apple Silicon for the desktop app. The `.app` build script is macOS-only. The Python backend and CLI also run with CUDA or on the CPU.
 - [Rust](https://rustup.rs) (stable), [uv](https://docs.astral.sh/uv/) and Node.js 20.19+ or 22.12+
@@ -60,7 +68,7 @@ uv sync --python 3.12 --extra dev   # Python backend
 open Sweetsplat.app
 ```
 
-The first Rust build compiles Burn, wgpu and Brush and takes a while. The build directory grows to several GB.
+The first Rust build compiles Burn, wgpu and Brush and takes a while. The build directory grows to several GB. `./scripts/build-desktop.sh --standalone` builds the self-contained download version into `dist-app/`.
 
 ### 2. Try the demo
 

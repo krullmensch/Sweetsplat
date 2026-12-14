@@ -9,3 +9,4 @@ brush-wasm/pkg/
 out/web_studio/
 Sweetsplat.app/
 *.app/
+dist-app/

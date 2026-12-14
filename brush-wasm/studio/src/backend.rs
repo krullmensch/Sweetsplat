@@ -44,6 +44,23 @@ pub fn find_root_from(start: &Path) -> Option<PathBuf> {
     start.ancestors().find_map(root_at)
 }
 
+/// Project root embedded in a standalone macOS bundle:
+/// `<App>.app/Contents/Resources/app`, built by `build-desktop.sh --standalone`.
+fn bundled_root(exe_path: &Path) -> Option<PathBuf> {
+    let dir = exe_path.parent()?.parent()?.join("Resources").join("app");
+    is_project_root(&dir).then_some(dir)
+}
+
+/// True if `root` lives inside an `.app` bundle (read-only; never write there).
+pub fn is_bundled_root(root: &Path) -> bool {
+    root.ends_with("Contents/Resources/app")
+}
+
+/// Where a bundled app keeps uploads and jobs: `~/Library/Application Support/Sweetsplat`.
+pub fn bundled_storage_dir(home: &Path) -> PathBuf {
+    home.join("Library").join("Application Support").join("Sweetsplat")
+}
+
 /// Check `<exe>/../Resources/project_root.txt` (for relocated macOS `.app` bundles).
 fn root_from_resources_file(exe_path: &Path) -> Option<PathBuf> {
     let hint = exe_path.parent()?.parent()?.join("Resources").join("project_root.txt");
@@ -75,8 +92,8 @@ fn augmented_path_for(home: Option<&Path>, current: Option<&std::ffi::OsStr>) ->
     std::env::join_paths(dirs).unwrap_or_else(|_| current.unwrap_or_default().to_os_string())
 }
 
-/// `--project-dir` -> `MVSPLAT_ROOT` -> ancestors of the executable -> of the cwd
-/// -> `<exe>/../Resources/project_root.txt`.
+/// `--project-dir` -> `MVSPLAT_ROOT` -> root embedded in the `.app` -> ancestors
+/// of the executable -> of the cwd -> `<exe>/../Resources/project_root.txt`.
 pub fn discover_project_root(explicit: Option<&Path>) -> Result<PathBuf, String> {
     if let Some(p) = explicit {
         return root_at(p).ok_or_else(|| {
@@ -90,6 +107,11 @@ pub fn discover_project_root(explicit: Option<&Path>) -> Result<PathBuf, String>
     }
     let raw_exe = std::env::current_exe().ok();
     let canon_exe = raw_exe.as_ref().map(|exe| exe.canonicalize().unwrap_or_else(|_| exe.clone()));
+    for exe in [raw_exe.as_deref(), canon_exe.as_deref()].into_iter().flatten() {
+        if let Some(found) = bundled_root(exe) {
+            return Ok(found);
+        }
+    }
     let mut starts = Vec::new();
     if let Some(ref exe) = canon_exe {
         starts.push(exe.clone());
@@ -220,7 +242,15 @@ impl BackendProcess {
     pub fn spawn(cfg: &BackendConfig) -> Result<Self, String> {
         let port = pick_port(cfg.port).map_err(|e| format!("No free port: {e}"))?;
         let (program, mut args) = resolve_backend_command(&cfg.root);
-        let health_timeout = if program == Path::new("uv") { HEALTH_TIMEOUT_UV } else { HEALTH_TIMEOUT };
+        let bundled = is_bundled_root(&cfg.root);
+        // `uv` may sync first; a fresh bundle is scanned by Gatekeeper on first launch.
+        let health_timeout = if program == Path::new("uv") || bundled { HEALTH_TIMEOUT_UV } else { HEALTH_TIMEOUT };
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let storage_dir = match (&cfg.storage_dir, bundled, &home) {
+            (Some(dir), _, _) => Some(dir.clone()),
+            (None, true, Some(h)) => Some(bundled_storage_dir(h)),
+            _ => None,
+        };
         args.extend([
             "serve".into(),
             "--host".into(),
@@ -230,15 +260,22 @@ impl BackendProcess {
             "--parent-pid".into(),
             std::process::id().to_string(),
         ]);
-        if let Some(dir) = &cfg.storage_dir {
+        if let Some(dir) = &storage_dir {
             args.push("--storage-dir".into());
             args.push(dir.display().to_string());
         }
         let mut cmd = Command::new(&program);
-        let home = std::env::var_os("HOME").map(PathBuf::from);
         let child_path = augmented_path_for(home.as_deref(), std::env::var_os("PATH").as_deref());
+        // A bundled root is read-only, so run from the storage dir instead.
+        let cwd = match (&storage_dir, bundled) {
+            (Some(dir), true) => {
+                std::fs::create_dir_all(dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
+                dir.clone()
+            }
+            _ => cfg.root.clone(),
+        };
         cmd.args(&args)
-            .current_dir(&cfg.root)
+            .current_dir(&cwd)
             .env("PATH", child_path)
             .env("MVSPLAT_DESKTOP", "1")
             .env("PYTHONUNBUFFERED", "1")
@@ -247,6 +284,14 @@ impl BackendProcess {
             .stderr(Stdio::piped());
         if let Ok(exe) = std::env::current_exe() {
             cmd.env("MVSPLAT_NATIVE_BIN", exe);
+        }
+        if bundled {
+            // The embedded interpreter must not pick up the user's Python setup,
+            // and must not write bytecode into the signed bundle.
+            cmd.env_remove("PYTHONHOME")
+                .env_remove("PYTHONPATH")
+                .env("PYTHONNOUSERSITE", "1")
+                .env("PYTHONDONTWRITEBYTECODE", "1");
         }
         // Own process group, so `shutdown` can signal `uv` and its Python child
         // (plus any train/render subprocesses) together.
@@ -445,6 +490,23 @@ mod tests {
         assert_eq!(find_root_from(&repo).unwrap(), proj);
         assert_eq!(discover_project_root(Some(&repo)).unwrap(), proj);
         fs::remove_dir_all(&repo).unwrap();
+    }
+
+    #[test]
+    fn finds_root_embedded_in_bundle() {
+        let base = tmpdir("bundled");
+        let contents = base.join("Sweetsplat.app").join("Contents");
+        let app = contents.join("Resources").join("app");
+        make_project(&app);
+        let exe = contents.join("MacOS").join("mvsplat-studio");
+        assert_eq!(bundled_root(&exe).unwrap(), app);
+        assert!(is_bundled_root(&app));
+        assert!(!is_bundled_root(&base));
+        assert_eq!(
+            bundled_storage_dir(Path::new("/h")),
+            PathBuf::from("/h/Library/Application Support/Sweetsplat")
+        );
+        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
