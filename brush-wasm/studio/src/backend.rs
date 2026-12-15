@@ -44,21 +44,58 @@ pub fn find_root_from(start: &Path) -> Option<PathBuf> {
     start.ancestors().find_map(root_at)
 }
 
-/// Project root embedded in a standalone macOS bundle:
-/// `<App>.app/Contents/Resources/app`, built by `build-desktop.sh --standalone`.
+/// Project root embedded in a standalone bundle:
+/// - macOS: `<App>.app/Contents/Resources/app` (`build-desktop.sh --standalone`)
+/// - portable (Linux/Windows): `<exe>/../app` (`build-linux.sh --standalone`)
 fn bundled_root(exe_path: &Path) -> Option<PathBuf> {
-    let dir = exe_path.parent()?.parent()?.join("Resources").join("app");
-    is_project_root(&dir).then_some(dir)
+    let exe_dir = exe_path.parent()?;
+    if let Some(contents) = exe_dir.parent() {
+        let macos = contents.join("Resources").join("app");
+        if is_project_root(&macos) {
+            return Some(macos);
+        }
+    }
+    let portable = exe_dir.join("app");
+    is_project_root(&portable).then_some(portable)
 }
 
-/// True if `root` lives inside an `.app` bundle (read-only; never write there).
+/// True if `root` lives inside a standalone bundle (read-only; never write there).
 pub fn is_bundled_root(root: &Path) -> bool {
-    root.ends_with("Contents/Resources/app")
+    root.ends_with("Contents/Resources/app") || root.join(".sweetsplat-bundled").is_file()
 }
 
-/// Where a bundled app keeps uploads and jobs: `~/Library/Application Support/Sweetsplat`.
-pub fn bundled_storage_dir(home: &Path) -> PathBuf {
+#[cfg(any(target_os = "macos", test))]
+fn macos_storage_dir(home: &Path) -> PathBuf {
     home.join("Library").join("Application Support").join("Sweetsplat")
+}
+
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+fn linux_storage_dir(home: &Path, xdg_data_home: Option<&std::ffi::OsStr>) -> PathBuf {
+    if let Some(xdg) = xdg_data_home.filter(|v| !v.is_empty()) {
+        let p = Path::new(xdg);
+        if p.is_absolute() {
+            return p.join("Sweetsplat");
+        }
+    }
+    home.join(".local").join("share").join("Sweetsplat")
+}
+
+/// Where a bundled app keeps uploads and jobs:
+/// - macOS: `~/Library/Application Support/Sweetsplat`
+/// - Linux: `$XDG_DATA_HOME/Sweetsplat` (when non-empty and absolute), else `~/.local/share/Sweetsplat`
+pub fn bundled_storage_dir(home: &Path) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        macos_storage_dir(home)
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        linux_storage_dir(home, std::env::var_os("XDG_DATA_HOME").as_deref())
+    }
+    #[cfg(not(unix))]
+    {
+        home.join("Sweetsplat")
+    }
 }
 
 /// Check `<exe>/../Resources/project_root.txt` (for relocated macOS `.app` bundles).
@@ -137,9 +174,11 @@ pub fn resolve_backend_command(root: &Path) -> (PathBuf, Vec<String>) {
     if is_executable(&mvsplat) {
         return (mvsplat, vec![]);
     }
-    let python = venv_bin.join("python");
-    if is_executable(&python) {
-        return (python, vec!["-m".into(), "multiview_splat.cli".into()]);
+    for name in ["python", "python3"] {
+        let python = venv_bin.join(name);
+        if is_executable(&python) {
+            return (python, vec!["-m".into(), "multiview_splat.cli".into()]);
+        }
     }
     (
         PathBuf::from("uv"),
@@ -502,11 +541,51 @@ mod tests {
         assert_eq!(bundled_root(&exe).unwrap(), app);
         assert!(is_bundled_root(&app));
         assert!(!is_bundled_root(&base));
+        #[cfg(target_os = "macos")]
         assert_eq!(
             bundled_storage_dir(Path::new("/h")),
             PathBuf::from("/h/Library/Application Support/Sweetsplat")
         );
         fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn finds_root_in_portable_sibling_bundle() {
+        let base = tmpdir("portable-bundled");
+        let dist = base.join("Sweetsplat");
+        let app = dist.join("app");
+        make_project(&app);
+        let exe = dist.join("mvsplat-studio");
+        assert_eq!(bundled_root(&exe).unwrap(), app);
+        assert!(!is_bundled_root(&app));
+        fs::write(app.join(".sweetsplat-bundled"), b"").unwrap();
+        assert!(is_bundled_root(&app));
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn storage_dirs_match_macos_and_linux_xdg_conventions() {
+        use std::ffi::OsStr;
+        assert_eq!(
+            macos_storage_dir(Path::new("/h")),
+            PathBuf::from("/h/Library/Application Support/Sweetsplat")
+        );
+        assert_eq!(
+            linux_storage_dir(Path::new("/home/u"), Some(OsStr::new("/var/data"))),
+            PathBuf::from("/var/data/Sweetsplat")
+        );
+        assert_eq!(
+            linux_storage_dir(Path::new("/home/u"), Some(OsStr::new("relative/data"))),
+            PathBuf::from("/home/u/.local/share/Sweetsplat")
+        );
+        assert_eq!(
+            linux_storage_dir(Path::new("/home/u"), Some(OsStr::new(""))),
+            PathBuf::from("/home/u/.local/share/Sweetsplat")
+        );
+        assert_eq!(
+            linux_storage_dir(Path::new("/home/u"), None),
+            PathBuf::from("/home/u/.local/share/Sweetsplat")
+        );
     }
 
     #[test]
@@ -523,6 +602,39 @@ mod tests {
         let (prog, args) = resolve_backend_command(&d);
         assert_eq!(prog, PathBuf::from("uv"));
         assert_eq!(args.last().unwrap(), "mvsplat");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolves_venv_mvsplat_then_python_then_python3() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tmpdir("venv-res");
+        make_project(&d);
+        let bin = d.join(".venv").join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let make_exec = |name: &str| {
+            let p = bin.join(name);
+            fs::write(&p, b"#!/bin/sh\n").unwrap();
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+
+        let py3 = make_exec("python3");
+        assert_eq!(
+            resolve_backend_command(&d),
+            (py3, vec!["-m".into(), "multiview_splat.cli".into()])
+        );
+
+        let py = make_exec("python");
+        assert_eq!(
+            resolve_backend_command(&d),
+            (py, vec!["-m".into(), "multiview_splat.cli".into()])
+        );
+
+        let mv = make_exec("mvsplat");
+        assert_eq!(resolve_backend_command(&d), (mv, vec![]));
+
         fs::remove_dir_all(&d).unwrap();
     }
 

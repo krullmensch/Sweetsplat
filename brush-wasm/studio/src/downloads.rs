@@ -7,12 +7,22 @@ use std::path::{Path, PathBuf};
 /// leaving room for a ` (n)` dedup suffix).
 const MAX_NAME_BYTES: usize = 180;
 
-/// `$HOME/Downloads`, or the current directory if `HOME` is unset.
-pub fn downloads_dir() -> PathBuf {
-    std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
+fn downloads_dir_with(xdg_download: Option<&std::ffi::OsStr>, home: Option<&std::ffi::OsStr>) -> PathBuf {
+    if let Some(dir) = xdg_download.filter(|v| !v.is_empty()) {
+        let p = Path::new(dir);
+        if p.is_absolute() {
+            return p.to_path_buf();
+        }
+    }
+    home.filter(|h| !h.is_empty())
         .map(|h| PathBuf::from(h).join("Downloads"))
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
+}
+
+/// `$XDG_DOWNLOAD_DIR` (if set and absolute), else `$HOME/Downloads`, or the
+/// current directory if neither is set.
+pub fn downloads_dir() -> PathBuf {
+    downloads_dir_with(std::env::var_os("XDG_DOWNLOAD_DIR").as_deref(), std::env::var_os("HOME").as_deref())
 }
 
 fn percent_decode(s: &str) -> String {
@@ -221,5 +231,26 @@ mod tests {
         let l = loggable_url(&url);
         assert!(l.len() < 200);
         assert_eq!(loggable_url("http://h/x"), "http://h/x");
+    }
+
+    #[test]
+    fn downloads_dir_honours_absolute_xdg_else_home() {
+        use std::ffi::OsStr;
+        assert_eq!(
+            downloads_dir_with(Some(OsStr::new("/mnt/dl")), Some(OsStr::new("/home/u"))),
+            PathBuf::from("/mnt/dl")
+        );
+        assert_eq!(
+            downloads_dir_with(Some(OsStr::new("relative/dl")), Some(OsStr::new("/home/u"))),
+            PathBuf::from("/home/u/Downloads")
+        );
+        assert_eq!(
+            downloads_dir_with(Some(OsStr::new("")), Some(OsStr::new("/home/u"))),
+            PathBuf::from("/home/u/Downloads")
+        );
+        assert_eq!(
+            downloads_dir_with(None, Some(OsStr::new("/home/u"))),
+            PathBuf::from("/home/u/Downloads")
+        );
     }
 }
