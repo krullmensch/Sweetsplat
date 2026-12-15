@@ -39,12 +39,19 @@ function Invoke-Checked {
 if (-not $SkipWeb) {
     Write-Host "==> Building web UI"
     Push-Location (Join-Path $Root "web")
+    $prevViteEngine = $env:VITE_ENGINE
     try {
         if (-not (Test-Path "node_modules")) {
             Invoke-Checked "npm" @("ci")
         }
-        Invoke-Checked "npm" @("run", "build")
+        $env:VITE_ENGINE = "server"
+        Invoke-Checked "npm" @("exec", "--", "vite", "build")
     } finally {
+        if ($null -eq $prevViteEngine) {
+            Remove-Item Env:VITE_ENGINE -ErrorAction SilentlyContinue
+        } else {
+            $env:VITE_ENGINE = $prevViteEngine
+        }
         Pop-Location
     }
 }
