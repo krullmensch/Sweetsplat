@@ -29,7 +29,7 @@ use crate::cli_common::{
 
 /// Bytes of ffmpeg stderr kept for error messages.
 const STDERR_TAIL: usize = 4096;
-const FFMPEG_FALLBACKS: [&str; 2] = ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"];
+const FFMPEG_FALLBACKS: [&str; 3] = ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"];
 
 // ---------------------------------------------------------------------------
 // Spec (snake_case, as written by the Python backend)

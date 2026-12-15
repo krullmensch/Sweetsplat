@@ -1,0 +1,165 @@
+name: Build Linux Standalone
+
+on:
+  push:
+    branches: [main, 'build/**']
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux desktop dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-3-dev \
+            libwebkit2gtk-4.1-dev \
+            libsoup-3.0-dev \
+            libjavascriptcoregtk-4.1-dev \
+            pkg-config \
+            libssl-dev \
+            xvfb
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: brush-wasm
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Run mvsplat-studio Rust tests
+        run: cargo test --manifest-path brush-wasm/Cargo.toml -p mvsplat-studio
+
+      - name: Build Linux standalone bundle
+        run: ./scripts/build-linux.sh --standalone --skip-probe
+
+      - name: Run Python pytest suite (CPU-only torch)
+        run: |
+          set -euo pipefail
+          uv venv /tmp/ci-venv --python 3.12
+          PY=/tmp/ci-venv/bin/python
+          REQS="$(mktemp)"
+          FILTERED="$(mktemp)"
+          uv export --frozen --no-dev --no-emit-project --no-hashes --quiet -o "$REQS"
+          TORCH_VER="$("$PY" - "$REQS" "$FILTERED" <<'PYEOF'
+          import re, sys
+          src, dst = sys.argv[1], sys.argv[2]
+          torch_ver = None
+          kept = []
+          drop_re = re.compile(r"^(torch|triton|cuda[-_].*|nvidia[-_].*)$", re.IGNORECASE)
+          with open(src, "r", encoding="utf-8") as f:
+              for raw in f:
+                  line = raw.strip()
+                  if not line or line.startswith("#"):
+                      continue
+                  spec = line.split(";", 1)[0].strip()
+                  m = re.match(r"^([A-Za-z0-9_.-]+)\s*(?:\[[^\]]*\])?\s*==\s*([^\s;]+)", spec)
+                  if not m:
+                      kept.append(line)
+                      continue
+                  name, ver = m.group(1), m.group(2)
+                  if name.lower() == "torch":
+                      torch_ver = ver
+                      continue
+                  if drop_re.match(name):
+                      continue
+                  kept.append(line)
+          assert torch_ver, "locked torch version not found"
+          with open(dst, "w", encoding="utf-8") as f:
+              f.write("\n".join(kept) + "\n")
+          print(torch_ver)
+          PYEOF
+          )"
+          uv pip install --quiet --python "$PY" -r "$FILTERED"
+          uv pip install --quiet --python "$PY" \
+            --index-url https://download.pytorch.org/whl/cpu \
+            --no-deps "torch==$TORCH_VER"
+          uv pip install --quiet --python "$PY" pytest httpx
+          uv pip install --quiet --python "$PY" --no-deps -e .
+          rm -f "$REQS" "$FILTERED"
+          /tmp/ci-venv/bin/pytest -q
+
+      - name: Smoke-test unpacked Linux standalone archive
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          archives=(dist-app/Sweetsplat-*-linux-*.tar.gz)
+          [[ ${#archives[@]} -eq 1 ]] || { echo "expected 1 archive, found ${#archives[@]}" >&2; exit 1; }
+          ARCHIVE="$(realpath "${archives[0]}")"
+
+          SIZE_BYTES="$(stat -c%s "$ARCHIVE")"
+          SIZE_MB="$(( SIZE_BYTES / 1024 / 1024 ))"
+          echo "Archive: $ARCHIVE (${SIZE_MB} MB / ${SIZE_BYTES} bytes)"
+          (( SIZE_BYTES < 600 * 1024 * 1024 )) || { echo "archive exceeds 600 MB: ${SIZE_MB} MB" >&2; exit 1; }
+
+          rm -rf /tmp/sweetsplat-smoke /tmp/sweetsplat-data
+          mkdir -p /tmp/sweetsplat-smoke /tmp/sweetsplat-data
+          tar -xzf "$ARCHIVE" -C /tmp/sweetsplat-smoke
+
+          cd /tmp/sweetsplat-smoke/Sweetsplat
+          [[ -f app/.sweetsplat-bundled ]] || { echo "missing app/.sweetsplat-bundled marker" >&2; exit 1; }
+
+          BAD="$(find app/.venv/lib/python*/site-packages -maxdepth 1 \( -iname 'nvidia*' -o -iname 'cuda*' -o -iname 'triton*' \) | head -n 20)"
+          if [[ -n "$BAD" ]]; then
+            echo "unexpected CUDA/NVIDIA/Triton packages in .venv:" >&2
+            echo "$BAD" >&2
+            exit 1
+          fi
+
+          ./mvsplat-studio --version
+
+          PYTHONNOUSERSITE=1 ./app/.venv/bin/python -c \
+            "import torch, multiview_splat, fastapi, uvicorn, PIL, pillow_heif; print('torch:', torch.__version__)"
+
+          PORT="$(./app/.venv/bin/python -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
+          PYTHONNOUSERSITE=1 ./app/.venv/bin/python -m multiview_splat.cli serve \
+            --host 127.0.0.1 --port "$PORT" --storage-dir /tmp/sweetsplat-data \
+            > /tmp/sweetsplat-smoke-server.log 2>&1 &
+          SERVER_PID=$!
+          trap 'kill -TERM "$SERVER_PID" 2>/dev/null || true; wait "$SERVER_PID" 2>/dev/null || true' EXIT
+
+          HEALTH_BODY=""
+          for _ in $(seq 1 60); do
+            if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+              echo "backend exited early:" >&2
+              cat /tmp/sweetsplat-smoke-server.log >&2
+              exit 1
+            fi
+            if HEALTH_BODY="$(curl -sf "http://127.0.0.1:${PORT}/api/health" 2>/dev/null)"; then
+              break
+            fi
+            sleep 0.5
+          done
+          echo "Health response: $HEALTH_BODY"
+          [[ "$HEALTH_BODY" == *'"status"'* ]] || { echo "invalid /api/health body: $HEALTH_BODY" >&2; exit 1; }
+
+          INDEX_HTML="$(curl -sf "http://127.0.0.1:${PORT}/")"
+          echo "$INDEX_HTML" | grep -qi "<html" || { echo "GET / did not return HTML" >&2; exit 1; }
+          echo "GET / served built UI (${#INDEX_HTML} bytes)"
+
+          kill -TERM "$SERVER_PID"
+          wait "$SERVER_PID" || true
+          trap - EXIT
+
+      - name: Upload Linux standalone archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sweetsplat-linux-standalone
+          path: dist-app/Sweetsplat-*-linux-*.tar.gz
+          if-no-files-found: error
