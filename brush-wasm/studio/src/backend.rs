@@ -46,7 +46,7 @@ pub fn find_root_from(start: &Path) -> Option<PathBuf> {
 
 /// Project root embedded in a standalone bundle:
 /// - macOS: `<App>.app/Contents/Resources/app` (`build-desktop.sh --standalone`)
-/// - portable (Linux/Windows): `<exe>/../app` (`build-linux.sh --standalone`)
+/// - portable (Linux/Windows): `<exe_dir>/app` (`build-linux.sh --standalone`, `build-windows.ps1 -Standalone`)
 fn bundled_root(exe_path: &Path) -> Option<PathBuf> {
     let exe_dir = exe_path.parent()?;
     if let Some(contents) = exe_dir.parent() {
@@ -69,6 +69,35 @@ fn macos_storage_dir(home: &Path) -> PathBuf {
     home.join("Library").join("Application Support").join("Sweetsplat")
 }
 
+fn user_home() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        std::env::var_os("USERPROFILE")
+            .filter(|v| !v.is_empty())
+            .or_else(|| std::env::var_os("HOME").filter(|v| !v.is_empty()))
+            .map(PathBuf::from)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::env::var_os("HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn windows_storage_dir(
+    local_appdata: Option<&Path>,
+    appdata: Option<&Path>,
+    home: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(d) = local_appdata {
+        return Some(d.join("Sweetsplat"));
+    }
+    if let Some(d) = appdata {
+        return Some(d.join("Sweetsplat"));
+    }
+    home.map(|h| h.join("AppData").join("Local").join("Sweetsplat"))
+}
+
 #[cfg(any(all(unix, not(target_os = "macos")), test))]
 fn linux_storage_dir(home: &Path, xdg_data_home: Option<&std::ffi::OsStr>) -> PathBuf {
     if let Some(xdg) = xdg_data_home.filter(|v| !v.is_empty()) {
@@ -82,19 +111,42 @@ fn linux_storage_dir(home: &Path, xdg_data_home: Option<&std::ffi::OsStr>) -> Pa
 
 /// Where a bundled app keeps uploads and jobs:
 /// - macOS: `~/Library/Application Support/Sweetsplat`
+/// - Windows: `%LOCALAPPDATA%\Sweetsplat` -> `%APPDATA%\Sweetsplat` -> `<home>\AppData\Local\Sweetsplat`
 /// - Linux: `$XDG_DATA_HOME/Sweetsplat` (when non-empty and absolute), else `~/.local/share/Sweetsplat`
 pub fn bundled_storage_dir(home: &Path) -> PathBuf {
     #[cfg(target_os = "macos")]
     {
         macos_storage_dir(home)
     }
+    #[cfg(target_os = "windows")]
+    {
+        let local = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()).map(PathBuf::from);
+        let roaming = std::env::var_os("APPDATA").filter(|v| !v.is_empty()).map(PathBuf::from);
+        windows_storage_dir(local.as_deref(), roaming.as_deref(), Some(home))
+            .unwrap_or_else(|| home.join("AppData").join("Local").join("Sweetsplat"))
+    }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         linux_storage_dir(home, std::env::var_os("XDG_DATA_HOME").as_deref())
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, target_os = "windows")))]
     {
         home.join("Sweetsplat")
+    }
+}
+
+/// Default writable app data directory for a bundled install (also used for WebView2 data on Windows).
+pub fn default_bundled_storage_dir() -> Option<PathBuf> {
+    let home = user_home();
+    #[cfg(target_os = "windows")]
+    {
+        let local = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()).map(PathBuf::from);
+        let roaming = std::env::var_os("APPDATA").filter(|v| !v.is_empty()).map(PathBuf::from);
+        windows_storage_dir(local.as_deref(), roaming.as_deref(), home.as_deref())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        home.as_deref().map(bundled_storage_dir)
     }
 }
 
@@ -129,7 +181,7 @@ fn augmented_path_for(home: Option<&Path>, current: Option<&std::ffi::OsStr>) ->
     std::env::join_paths(dirs).unwrap_or_else(|_| current.unwrap_or_default().to_os_string())
 }
 
-/// `--project-dir` -> `MVSPLAT_ROOT` -> root embedded in the `.app` -> ancestors
+/// `--project-dir` -> `MVSPLAT_ROOT` -> root embedded in the bundle -> ancestors
 /// of the executable -> of the cwd -> `<exe>/../Resources/project_root.txt`.
 pub fn discover_project_root(explicit: Option<&Path>) -> Result<PathBuf, String> {
     if let Some(p) = explicit {
@@ -169,15 +221,36 @@ pub fn discover_project_root(explicit: Option<&Path>) -> Result<PathBuf, String>
 
 /// Program + leading args that start the `mvsplat` CLI for `root`.
 pub fn resolve_backend_command(root: &Path) -> (PathBuf, Vec<String>) {
-    let venv_bin = root.join(".venv").join("bin");
-    let mvsplat = venv_bin.join("mvsplat");
-    if is_executable(&mvsplat) {
-        return (mvsplat, vec![]);
+    #[cfg(target_os = "windows")]
+    {
+        let venv = root.join(".venv");
+        let scripts = venv.join("Scripts");
+        let mvsplat = scripts.join("mvsplat.exe");
+        if is_executable(&mvsplat) {
+            return (mvsplat, vec![]);
+        }
+        let scripts_py = scripts.join("python.exe");
+        if is_executable(&scripts_py) {
+            return (scripts_py, vec!["-m".into(), "multiview_splat.cli".into()]);
+        }
+        // `python-build-standalone` on Windows places `python.exe` at the prefix root.
+        let root_py = venv.join("python.exe");
+        if is_executable(&root_py) {
+            return (root_py, vec!["-m".into(), "multiview_splat.cli".into()]);
+        }
     }
-    for name in ["python", "python3"] {
-        let python = venv_bin.join(name);
-        if is_executable(&python) {
-            return (python, vec!["-m".into(), "multiview_splat.cli".into()]);
+    #[cfg(not(target_os = "windows"))]
+    {
+        let venv_bin = root.join(".venv").join("bin");
+        let mvsplat = venv_bin.join("mvsplat");
+        if is_executable(&mvsplat) {
+            return (mvsplat, vec![]);
+        }
+        for name in ["python", "python3"] {
+            let python = venv_bin.join(name);
+            if is_executable(&python) {
+                return (python, vec!["-m".into(), "multiview_splat.cli".into()]);
+            }
         }
     }
     (
@@ -284,11 +357,11 @@ impl BackendProcess {
         let bundled = is_bundled_root(&cfg.root);
         // `uv` may sync first; a fresh bundle is scanned by Gatekeeper on first launch.
         let health_timeout = if program == Path::new("uv") || bundled { HEALTH_TIMEOUT_UV } else { HEALTH_TIMEOUT };
-        let home = std::env::var_os("HOME").map(PathBuf::from);
-        let storage_dir = match (&cfg.storage_dir, bundled, &home) {
-            (Some(dir), _, _) => Some(dir.clone()),
-            (None, true, Some(h)) => Some(bundled_storage_dir(h)),
-            _ => None,
+        let home = user_home();
+        let storage_dir = match (&cfg.storage_dir, bundled) {
+            (Some(dir), _) => Some(dir.clone()),
+            (None, true) => default_bundled_storage_dir(),
+            (None, false) => None,
         };
         args.extend([
             "serve".into(),
@@ -336,6 +409,12 @@ impl BackendProcess {
         // (plus any train/render subprocesses) together.
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
         eprintln!("mvsplat-studio: starting backend: {} {}", program.display(), args.join(" "));
         let mut child = cmd
             .spawn()
@@ -445,7 +524,8 @@ fn poll_healthy(slot: &Arc<Mutex<Option<BackendProcess>>>, port: u16) -> Result<
 }
 
 impl BackendProcess {
-    /// SIGTERM to the process group, wait up to `TERM_GRACE`, then SIGKILL.
+    /// SIGTERM to the process group, wait up to `TERM_GRACE`, then SIGKILL
+    /// (on Windows: `taskkill /PID <pid> /T /F`, falling back to `child.kill()`).
     /// Idempotent.
     pub fn shutdown(&mut self) {
         let Some(mut child) = self.child.take() else {
@@ -464,6 +544,21 @@ impl BackendProcess {
                     Ok(None) => std::thread::sleep(Duration::from_millis(50)),
                     Err(_) => break,
                 }
+            }
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let _ = Command::new("taskkill")
+                .args(["/PID", &child.id().to_string(), "/T", "/F"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
+            if let Ok(Some(_)) = child.try_wait() {
+                return;
             }
         }
         eprintln!("mvsplat-studio: backend did not stop, killing it");
@@ -563,6 +658,7 @@ mod tests {
         fs::remove_dir_all(&base).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn storage_dirs_match_macos_and_linux_xdg_conventions() {
         use std::ffi::OsStr;
@@ -586,6 +682,53 @@ mod tests {
             linux_storage_dir(Path::new("/home/u"), None),
             PathBuf::from("/home/u/.local/share/Sweetsplat")
         );
+    }
+
+    #[test]
+    fn windows_storage_dir_precedence() {
+        assert_eq!(
+            windows_storage_dir(Some(Path::new("C:/Local")), Some(Path::new("C:/Roaming")), Some(Path::new("C:/Users/u"))),
+            Some(PathBuf::from("C:/Local").join("Sweetsplat"))
+        );
+        assert_eq!(
+            windows_storage_dir(None, Some(Path::new("C:/Roaming")), Some(Path::new("C:/Users/u"))),
+            Some(PathBuf::from("C:/Roaming").join("Sweetsplat"))
+        );
+        assert_eq!(
+            windows_storage_dir(None, None, Some(Path::new("C:/Users/u"))),
+            Some(PathBuf::from("C:/Users/u").join("AppData").join("Local").join("Sweetsplat"))
+        );
+        assert_eq!(windows_storage_dir(None, None, None), None);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn resolves_windows_venv_candidates_in_order() {
+        let d = tmpdir("win-venv");
+        make_project(&d);
+        let venv = d.join(".venv");
+        let scripts = venv.join("Scripts");
+        fs::create_dir_all(&scripts).unwrap();
+
+        let root_py = venv.join("python.exe");
+        fs::write(&root_py, b"").unwrap();
+        let (prog, args) = resolve_backend_command(&d);
+        assert_eq!(prog, root_py);
+        assert_eq!(args, vec!["-m", "multiview_splat.cli"]);
+
+        let scripts_py = scripts.join("python.exe");
+        fs::write(&scripts_py, b"").unwrap();
+        let (prog, args) = resolve_backend_command(&d);
+        assert_eq!(prog, scripts_py);
+        assert_eq!(args, vec!["-m", "multiview_splat.cli"]);
+
+        let mvsplat = scripts.join("mvsplat.exe");
+        fs::write(&mvsplat, b"").unwrap();
+        let (prog, args) = resolve_backend_command(&d);
+        assert_eq!(prog, mvsplat);
+        assert!(args.is_empty());
+
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
@@ -766,11 +909,19 @@ mod tests {
     #[test]
     fn augmented_path_adds_uv_dirs_without_duplicates() {
         let home = PathBuf::from("/tmp/fakehome");
-        let existing = OsString::from("/usr/bin:/opt/homebrew/bin");
+        let existing_dirs = [
+            PathBuf::from("/usr/bin"),
+            home.join(".local").join("bin"),
+            #[cfg(unix)]
+            PathBuf::from("/opt/homebrew/bin"),
+        ];
+        let existing = std::env::join_paths(&existing_dirs).unwrap();
         let out = augmented_path_for(Some(&home), Some(&existing));
         let dirs: Vec<PathBuf> = std::env::split_paths(&out).collect();
         assert_eq!(dirs[0], PathBuf::from("/usr/bin"));
+        assert_eq!(dirs.iter().filter(|d| *d == &home.join(".local").join("bin")).count(), 1);
+        assert!(dirs.contains(&home.join(".cargo").join("bin")));
+        #[cfg(unix)]
         assert_eq!(dirs.iter().filter(|d| *d == Path::new("/opt/homebrew/bin")).count(), 1);
-        assert!(dirs.contains(&home.join(".local").join("bin")));
     }
 }

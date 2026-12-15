@@ -368,12 +368,36 @@ pub fn run(cfg: AppConfig) -> ! {
         let _ = menu.init_for_gtk_window(window.gtk_window(), window.default_vbox());
     }
 
+    #[cfg(target_os = "windows")]
+    {
+        use tao::platform::windows::WindowExtWindows;
+        unsafe {
+            let _ = menu.init_for_hwnd_with_theme(window.hwnd(), muda::MenuTheme::Dark);
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    let mut _web_context = {
+        let webview_data_dir = backend::default_bundled_storage_dir()
+            .unwrap_or_else(|| std::env::temp_dir().join("Sweetsplat"))
+            .join("WebView2");
+        let _ = std::fs::create_dir_all(&webview_data_dir);
+        wry::WebContext::new(Some(webview_data_dir))
+    };
+
     let pending: Rc<RefCell<Downloads>> = Rc::default();
     let webview = {
         let pending_start = pending.clone();
         let pending_done = pending.clone();
         let proxy_dl = proxy.clone();
-        let builder = WebViewBuilder::new()
+        #[cfg(target_os = "windows")]
+        let builder = {
+            use wry::WebViewBuilderExtWindows;
+            WebViewBuilder::new_with_web_context(&mut _web_context).with_theme(wry::Theme::Dark)
+        };
+        #[cfg(not(target_os = "windows"))]
+        let builder = WebViewBuilder::new();
+        let builder = builder
             .with_background_color((0, 0, 0, 255))
             .with_devtools(devtools_enabled)
             .with_html(SPLASH_HTML)
@@ -414,8 +438,10 @@ pub fn run(cfg: AppConfig) -> ! {
 
     event_loop.run(move |event, _target, control_flow| {
         *control_flow = ControlFlow::Wait;
-        // Keep the menu alive for the lifetime of the loop.
+        // Keep the menu (and Windows WebView2 context) alive for the lifetime of the loop.
         let _ = &menu;
+        #[cfg(target_os = "windows")]
+        let _ = &_web_context;
         match event {
             Event::UserEvent(UserEvent::BackendReady(url)) => {
                 eprintln!("mvsplat-studio: loading {url}");

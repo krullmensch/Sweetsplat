@@ -20,9 +20,19 @@ fn downloads_dir_with(xdg_download: Option<&std::ffi::OsStr>, home: Option<&std:
 }
 
 /// `$XDG_DOWNLOAD_DIR` (if set and absolute), else `$HOME/Downloads`, or the
-/// current directory if neither is set.
+/// current directory if neither is set. On Windows: `%USERPROFILE%\Downloads`.
 pub fn downloads_dir() -> PathBuf {
-    downloads_dir_with(std::env::var_os("XDG_DOWNLOAD_DIR").as_deref(), std::env::var_os("HOME").as_deref())
+    #[cfg(target_os = "windows")]
+    {
+        let home = std::env::var_os("USERPROFILE")
+            .filter(|h| !h.is_empty())
+            .or_else(|| std::env::var_os("HOME"));
+        downloads_dir_with(None, home.as_deref())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        downloads_dir_with(std::env::var_os("XDG_DOWNLOAD_DIR").as_deref(), std::env::var_os("HOME").as_deref())
+    }
 }
 
 fn percent_decode(s: &str) -> String {
@@ -61,18 +71,26 @@ pub fn filename_from_url(url: &str) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-/// Strip path separators, control characters and leading dots/whitespace;
-/// cap the length at `MAX_NAME_BYTES`, keeping a short extension.
+/// Strip path separators, Windows-illegal characters, control characters,
+/// leading dots/whitespace, and trailing dots/whitespace; cap length at
+/// `MAX_NAME_BYTES`, keeping a short extension.
 pub fn sanitize_filename(name: &str) -> String {
     let cleaned: String = name
         .chars()
-        .map(|c| if c == '/' || c == '\\' || c == ':' || c.is_control() { '_' } else { c })
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*') || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
         .collect();
     let mut s = cleaned.trim();
     while let Some(rest) = s.strip_prefix('.') {
         s = rest.trim_start();
     }
-    truncate_name(s.trim_end(), MAX_NAME_BYTES)
+    let s = s.trim_end_matches(|c: char| c == '.' || c.is_whitespace());
+    truncate_name(s, MAX_NAME_BYTES)
 }
 
 /// Largest prefix of `s` that fits in `max` bytes on a char boundary.
@@ -91,7 +109,7 @@ fn truncate_name(name: &str, max: usize) -> String {
     // Keep a short extension (`.ply`, `.mp4`, ...) intact.
     let ext = name.rfind('.').filter(|&i| i > 0 && name.len() - i <= 16).map(|i| &name[i..]).unwrap_or("");
     let stem = &name[..name.len() - ext.len()];
-    let stem = prefix_bytes(stem, max - ext.len()).trim_end();
+    let stem = prefix_bytes(stem, max - ext.len()).trim_end_matches(|c: char| c == '.' || c.is_whitespace());
     format!("{stem}{ext}")
 }
 
@@ -196,6 +214,13 @@ mod tests {
     }
 
     #[test]
+    fn sanitizes_windows_illegal_chars_and_trailing_dots() {
+        assert_eq!(sanitize_filename(r#"a<b>c:d"e|f?g*h.ply... "#), "a_b_c_d_e_f_g_h.ply");
+        assert_eq!(sanitize_filename("scene. . "), "scene");
+        assert_eq!(sanitize_filename("..."), "");
+    }
+
+    #[test]
     fn caps_long_names_on_char_boundaries() {
         let long = format!("{}.ply", "ä".repeat(200));
         let s = sanitize_filename(&long);
@@ -233,6 +258,7 @@ mod tests {
         assert_eq!(loggable_url("http://h/x"), "http://h/x");
     }
 
+    #[cfg(unix)]
     #[test]
     fn downloads_dir_honours_absolute_xdg_else_home() {
         use std::ffi::OsStr;

@@ -349,9 +349,17 @@ def demo_root(tmp_path: Path) -> Path:
 
 @pytest.fixture()
 def fake_render_bin(tmp_path: Path) -> Path:
-    path = tmp_path / "bin" / "mvsplat-studio"
-    path.parent.mkdir()
-    path.write_text(FAKE_RENDER_BINARY.format(python=sys.executable), encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    body = FAKE_RENDER_BINARY.format(python=sys.executable)
+    if sys.platform == "win32":
+        py_path = bin_dir / "mvsplat-studio.py"
+        py_path.write_text(body, encoding="utf-8")
+        cmd_path = bin_dir / "mvsplat-studio.cmd"
+        cmd_path.write_text(f'@echo off\r\n"{sys.executable}" "%~dp0mvsplat-studio.py" %*\r\n', encoding="utf-8")
+        return cmd_path
+    path = bin_dir / "mvsplat-studio"
+    path.write_text(body, encoding="utf-8")
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
     return path
 
@@ -492,8 +500,9 @@ def test_native_render_cancel(native_client: TestClient, monkeypatch: pytest.Mon
 def test_native_render_error_is_reported(native_client: TestClient, tmp_path: Path, demo_root: Path) -> None:
     app = native_client.app
     bin_path = Path(app.state.render_manager.native_bin)
-    bin_path.write_text(
-        bin_path.read_text(encoding="utf-8").replace(
+    script_path = bin_path.with_suffix(".py") if bin_path.suffix.lower() == ".cmd" else bin_path
+    script_path.write_text(
+        script_path.read_text(encoding="utf-8").replace(
             'assert sys.argv[1] == "render-video"',
             'if sys.argv[1] == "render-video":\n    emit(event="error", message="boom")\n    sys.exit(3)\nassert sys.argv[1] == "render-video"',
         ),
