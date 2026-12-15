@@ -43,8 +43,8 @@ jobs:
       - name: Setup uv
         uses: astral-sh/setup-uv@v5
 
-      - name: Run mvsplat-studio Rust tests
-        run: cargo test --manifest-path brush-wasm/Cargo.toml -p mvsplat-studio
+      - name: Run mvsplat-studio Rust unit tests (GPU/ffmpeg integration tests need real hardware)
+        run: cargo test --manifest-path brush-wasm/Cargo.toml -p mvsplat-studio --bins
 
       - name: Build Linux standalone bundle
         run: ./scripts/build-linux.sh --standalone --skip-probe
