@@ -161,6 +161,61 @@ pub fn metrics_json(per_view: &[mvsplat_wasm::types::PerViewMetric]) -> Value {
     Value::Object(map)
 }
 
+fn nums(v: &[f32]) -> Value {
+    Value::Array(v.iter().map(|&x| num(x as f64)).collect())
+}
+
+/// Sweet-spot widths and cross-talk matrix for the `done` event, snake_case
+/// like the rest of the protocol (`types.rs` serialises camelCase for JS).
+pub fn quality_json(
+    sweet_spots: Option<&[mvsplat_wasm::types::SweetSpot]>,
+    crosstalk: Option<&mvsplat_wasm::types::CrossTalk>,
+) -> Value {
+    use mvsplat_wasm::types::CrossTalkKind;
+    let sweet = sweet_spots.map(|list| {
+        Value::Array(
+            list.iter()
+                .map(|s| {
+                    json!({
+                        "name": s.name,
+                        "yaw_deg": num(s.yaw_deg as f64),
+                        "reliable": s.reliable,
+                        "effective_width_deg": opt_num(s.effective_width_deg),
+                        "effective_half_width_minus_deg": opt_num(s.effective_half_width_minus_deg),
+                        "effective_half_width_plus_deg": opt_num(s.effective_half_width_plus_deg),
+                        "width_deg": opt_num(s.width_deg),
+                        "half_width_minus_deg": opt_num(s.half_width_minus_deg),
+                        "half_width_plus_deg": opt_num(s.half_width_plus_deg),
+                        "offsets_deg": nums(&s.offsets_deg),
+                        "visibility_minus": nums(&s.visibility_minus),
+                        "visibility_plus": nums(&s.visibility_plus),
+                    })
+                })
+                .collect(),
+        )
+    });
+    let cross = crosstalk.map(|c| {
+        json!({
+            "columns": c.columns,
+            "usable": c.usable,
+            "floor_score": nums(&c.floor_score),
+            "max_leak_mid": opt_num(c.max_leak_mid),
+            "rows": c.rows.iter().map(|r| json!({
+                "label": r.label,
+                "kind": match r.kind { CrossTalkKind::Sweet => "sweet", CrossTalkKind::Mid => "mid" },
+                "yaw_deg": num(r.yaw_deg as f64),
+                "pitch_deg": num(r.pitch_deg as f64),
+                "score": nums(&r.score),
+                "visibility": nums(&r.visibility),
+            })).collect::<Vec<_>>(),
+        })
+    });
+    json!({
+        "sweet_spots": sweet.unwrap_or(Value::Null),
+        "crosstalk": cross.unwrap_or(Value::Null),
+    })
+}
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -305,6 +360,7 @@ async fn train(spec_path: PathBuf, cancelled: Arc<AtomicBool>) -> Result<(), Str
                 "num_splats": m.num_splats,
                 "elapsed_ms": num(m.elapsed_ms),
                 "metrics": metrics_json(&m.per_view),
+                "quality": quality_json(m.sweet_spots.as_deref(), m.crosstalk.as_ref()),
             }));
             return Ok(());
         }
@@ -395,6 +451,48 @@ mod tests {
         assert!(v["Apfel"]["ssim"].is_null());
         assert!(v["Apfel"]["bg_leak_mean"].is_null());
         assert!((v["Apfel"]["mask_iou"].as_f64().unwrap() - 0.9).abs() < 1e-6);
+    }
+
+    #[test]
+    fn quality_is_snake_case_with_nan_as_null() {
+        use mvsplat_wasm::types::{CrossTalk, CrossTalkKind, CrossTalkRow, SweetSpot};
+        let s = SweetSpot {
+            name: "Apfel".into(),
+            yaw_deg: 0.0,
+            reliable: true,
+            offsets_deg: vec![5.0],
+            visibility_minus: vec![0.7],
+            visibility_plus: vec![f32::NAN],
+            half_width_minus_deg: Some(12.0),
+            half_width_plus_deg: None,
+            width_deg: None,
+            effective_width_deg: Some(20.5),
+            effective_half_width_minus_deg: Some(12.0),
+            effective_half_width_plus_deg: Some(8.5),
+        };
+        let c = CrossTalk {
+            columns: vec!["Apfel".into()],
+            rows: vec![CrossTalkRow {
+                label: "Apfel|Apfel".into(),
+                kind: CrossTalkKind::Mid,
+                yaw_deg: 180.0,
+                pitch_deg: 0.0,
+                score: vec![0.3],
+                visibility: vec![0.1],
+            }],
+            floor_score: vec![0.2],
+            usable: vec![true],
+            max_leak_mid: Some(0.1),
+        };
+        let v = quality_json(Some(&[s]), Some(&c));
+        let sp = &v["sweet_spots"][0];
+        assert_eq!(sp["name"], "Apfel");
+        assert_eq!(sp["effective_width_deg"], 20.5);
+        assert_eq!(sp["effective_half_width_plus_deg"], 8.5);
+        assert!(sp["width_deg"].is_null() && sp["visibility_plus"][0].is_null());
+        assert_eq!(v["crosstalk"]["rows"][0]["kind"], "mid");
+        assert!((v["crosstalk"]["max_leak_mid"].as_f64().unwrap() - 0.1).abs() < 1e-6);
+        assert!(quality_json(None, None)["sweet_spots"].is_null());
     }
 
     #[test]

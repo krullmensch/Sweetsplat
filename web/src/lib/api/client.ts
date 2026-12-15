@@ -85,6 +85,51 @@ export interface Metrics {
   [key: string]: unknown;
 }
 
+/** How far the camera can yaw from a view before its image stops being recognisable. */
+export interface SweetSpotQuality {
+  name: string;
+  yaw_deg: number;
+  /** False: too little interior texture to score; widths are null. */
+  reliable: boolean;
+  /** Area under both visibility curves (degrees); stable across runs. */
+  effective_width_deg: number | null;
+  /** Per-side parts of `effective_width_deg`. */
+  effective_half_width_minus_deg?: number | null;
+  effective_half_width_plus_deg?: number | null;
+  /** Where visibility drops below 0.5 (both sides); jumpier. */
+  width_deg: number | null;
+  half_width_minus_deg?: number | null;
+  half_width_plus_deg?: number | null;
+  offsets_deg?: number[];
+  visibility_minus?: (number | null)[];
+  visibility_plus?: (number | null)[];
+}
+
+export interface CrossTalkRowQuality {
+  label: string;
+  kind: "sweet" | "mid";
+  yaw_deg: number;
+  pitch_deg: number;
+  score: (number | null)[];
+  visibility: (number | null)[];
+}
+
+/** How strongly each input image shows up from each rendered camera. */
+export interface CrossTalkQuality {
+  columns: string[];
+  usable?: boolean[];
+  floor_score?: (number | null)[];
+  /** Largest in-between visibility (indicative; noise about ±0.2). */
+  max_leak_mid: number | null;
+  rows?: CrossTalkRowQuality[];
+}
+
+/** Sweet-spot widths and cross-talk matrix (native Brush and browser trainers). */
+export interface QualityReport {
+  sweet_spots?: SweetSpotQuality[] | null;
+  crosstalk?: CrossTalkQuality | null;
+}
+
 export interface HistoryPoint {
   step: number;
   loss?: number | null;
@@ -107,6 +152,7 @@ export interface JobState {
   elapsed_sec?: number | null;
   vh_coverage_pct?: number[] | Record<string, number> | number | null;
   metrics?: Metrics | null;
+  quality?: QualityReport | null;
   error?: string | null;
   history?: HistoryPoint[] | null;
   snapshot_ply_yup_url?: string | null;

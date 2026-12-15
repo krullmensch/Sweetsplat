@@ -530,7 +530,10 @@ for si, st in enumerate(stages):
              yup="snapshot_stage1.yup.ply")
 save_ply(out + "/scene.ply", cloud(), coord_system="colmap")
 emit(event="done", num_splats=8, elapsed_ms=12.5,
-     metrics={{n: {{"psnr_fg": 25.0, "ssim": 0.9, "mask_iou": 0.95, "bg_leak_mean": 0.01}} for n in names}})
+     metrics={{n: {{"psnr_fg": 25.0, "ssim": 0.9, "mask_iou": 0.95, "bg_leak_mean": 0.01}} for n in names}},
+     quality={{"sweet_spots": [{{"name": n, "yaw_deg": 0.0, "reliable": True, "effective_width_deg": 30.0,
+                                "width_deg": 28.0}} for n in names],
+              "crosstalk": {{"columns": names, "max_leak_mid": 0.1, "rows": []}}}})
 """
 
 
@@ -613,6 +616,10 @@ def test_native_job_end_to_end(native_client: TestClient, device: str) -> None:
     assert st["vh_coverage_pct"] == {"A": 90.0, "B": 90.0}
     assert st["num_splats"] == 8
     assert set(st["metrics"]) == {"A", "B"} and st["metrics"]["A"]["psnr_fg"] == 25.0
+    assert [s["name"] for s in st["quality"]["sweet_spots"]] == ["A", "B"]
+    assert st["quality"]["crosstalk"]["max_leak_mid"] == 0.1
+    q = native_client.get(st["artifacts"]["quality_json"])
+    assert q.status_code == 200 and q.json()["sweet_spots"][0]["effective_width_deg"] == 30.0
     assert st["history"] and st["history"][-1]["stage"] == "stage_2"
     assert st["history"][-1]["resolution"] == 160
     assert st["snapshot_ply_yup_url"] == f"/api/jobs/{job_id}/artifacts/snapshot_stage1.ply?coord=yup"

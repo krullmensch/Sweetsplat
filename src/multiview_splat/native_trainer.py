@@ -206,11 +206,13 @@ def run_native_brush_training(
     on_progress: Callback = None,
     on_snapshot: Callback = None,
     progress_every: int = 5,
-) -> tuple[dict[str, Any], dict[str, Any]]:
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any] | None]:
     """
     Run `mvsplat-studio train` and stream its JSONL events to the callbacks.
 
-    Returns `(init_stats, final_metrics)`. Raises `TrainingCancelled` on cancel and
+    Returns `(init_stats, final_metrics, quality)`; `quality` holds the
+    sweet-spot widths and cross-talk matrix of the `done` event (`None` from
+    trainers that predate it). Raises `TrainingCancelled` on cancel and
     `RuntimeError` on trainer errors, a missing `done` event or a non-zero exit.
     """
     out_dir = Path(out_dir)
@@ -270,6 +272,7 @@ def run_native_brush_training(
 
     init_stats: dict[str, Any] = {"backend": "native_brush"}
     final_metrics: dict[str, Any] | None = None
+    quality: dict[str, Any] | None = None
     error_message: str | None = None
     cancelled = False
 
@@ -303,6 +306,8 @@ def run_native_brush_training(
                     on_snapshot(ev)
             elif kind == "done":
                 final_metrics = ev.get("metrics") or {}
+                q = ev.get("quality")
+                quality = q if isinstance(q, dict) else None
             elif kind == "cancelled":
                 cancelled = True
             elif kind == "error":
@@ -332,4 +337,4 @@ def run_native_brush_training(
         raise RuntimeError(f"Native Brush trainer exited with code {returncode}" + (f"\n{tail}" if tail else ""))
     if final_metrics is None:
         raise RuntimeError("Native Brush trainer finished without a 'done' event" + (f"\n{tail}" if tail else ""))
-    return init_stats, final_metrics
+    return init_stats, final_metrics, quality

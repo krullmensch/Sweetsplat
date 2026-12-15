@@ -159,6 +159,55 @@ export interface Metrics {
   perView: PerViewMetric[];
   numSplats: number;
   elapsedMs: number;
+  /** Cross-talk matrix; absent when it could not be computed. */
+  crosstalk?: CrossTalk;
+  /** Sweet-spot width per input view; absent when not computed. */
+  sweetSpots?: SweetSpot[];
+}
+
+/** How far the camera can yaw from an input's sweet spot (`types.rs` `SweetSpot`). */
+export interface SweetSpot {
+  name: string;
+  yawDeg: number;
+  /** False: too little interior texture to score; all widths are null. */
+  reliable: boolean;
+  /** Sweep offsets in degrees, applied to each side. */
+  offsetsDeg: number[];
+  /** Own-image visibility at yaw - offset (1 = sweet spot, 0 = like an unrelated input). */
+  visibilityMinus: number[];
+  visibilityPlus: number[];
+  /** Offset where structure visibility drops below 0.5; null = not within the sweep. */
+  halfWidthMinusDeg: number | null;
+  halfWidthPlusDeg: number | null;
+  /** Both sides together; null if either side is open. */
+  widthDeg: number | null;
+  /** Area under both curves in degrees (equivalent hard cut-off); more stable. */
+  effectiveWidthDeg: number | null;
+  effectiveHalfWidthMinusDeg: number | null;
+  effectiveHalfWidthPlusDeg: number | null;
+}
+
+/** One rendered camera of the cross-talk matrix (`types.rs` `CrossTalkRow`). */
+export interface CrossTalkRow {
+  /** View name (sweet spot) or `"A|B"` (midpoint between A and B). */
+  label: string;
+  kind: 'sweet' | 'mid';
+  yawDeg: number;
+  pitchDeg: number;
+  /** Raw structure score in [0, 1] against each input image, `columns` order. */
+  score: number[];
+  /** 0 = like an unrelated input, 1 = like the image's own sweet-spot render. */
+  visibility: number[];
+}
+
+/** How strongly each input image shows up from each rendered camera. */
+export interface CrossTalk {
+  columns: string[];
+  rows: CrossTalkRow[];
+  floorScore: number[];
+  /** Whether each input has enough interior texture to score. */
+  usable: boolean[];
+  maxLeakMid: number | null;
 }
 
 /**

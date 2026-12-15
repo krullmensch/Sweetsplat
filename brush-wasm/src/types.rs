@@ -204,6 +204,93 @@ pub struct Metrics {
     pub per_view: Vec<PerViewMetric>,
     pub num_splats: u32,
     pub elapsed_ms: f64,
+    /// Cross-talk matrix (renders at sweet spots and in-between angles vs.
+    /// every input image). `None` when it could not be computed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crosstalk: Option<CrossTalk>,
+    /// Sweet-spot width per input view (yaw sweep). `None` when not computed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sweet_spots: Option<Vec<SweetSpot>>,
+}
+
+/// How far the camera can yaw away from an input's sweet spot before the
+/// image stops being recognisable (structure visibility below
+/// `metrics::SWEET_SPOT_THRESHOLD`).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SweetSpot {
+    pub name: String,
+    pub yaw_deg: f32,
+    /// False when the image has too little interior texture to score, or its
+    /// sweet-spot render barely beats an unrelated image; all widths are then `None`.
+    pub reliable: bool,
+    /// Sweep offsets (degrees), applied to each side.
+    pub offsets_deg: Vec<f32>,
+    /// Own-image visibility at `yaw - offset` (1 = as at the sweet spot,
+    /// 0 = like an unrelated input).
+    pub visibility_minus: Vec<f32>,
+    /// Own-image visibility at `yaw + offset`.
+    pub visibility_plus: Vec<f32>,
+    /// Offset where visibility drops below the threshold; `None` = not within the sweep.
+    pub half_width_minus_deg: Option<f32>,
+    pub half_width_plus_deg: Option<f32>,
+    /// Total angular width (both sides); `None` if either side is open.
+    /// Jumps between runs when the curve plateaus near the threshold.
+    pub width_deg: Option<f32>,
+    /// Area under both visibility curves (degrees): width of an equivalent
+    /// hard cut-off. More stable than `width_deg`; bounded by the sweep.
+    pub effective_width_deg: Option<f32>,
+    /// Per-side parts of `effective_width_deg`.
+    pub effective_half_width_minus_deg: Option<f32>,
+    pub effective_half_width_plus_deg: Option<f32>,
+}
+
+/// Where a cross-talk row was rendered from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CrossTalkKind {
+    /// Exactly at an input view's camera.
+    Sweet,
+    /// Halfway along the arc between two neighbouring input views.
+    Mid,
+}
+
+/// One rendered camera of the cross-talk matrix.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrossTalkRow {
+    /// View name for sweet rows, `"A|B"` for the midpoint between A and B.
+    pub label: String,
+    pub kind: CrossTalkKind,
+    pub yaw_deg: f32,
+    pub pitch_deg: f32,
+    /// Raw `metrics::structure_score` of this render against each input image
+    /// (`columns` order), in [0, 1].
+    pub score: Vec<f32>,
+    /// `score` rescaled per column: 0 = as similar as an unrelated input image
+    /// is, 1 = as similar as that image's own sweet-spot render. Can leave [0, 1].
+    pub visibility: Vec<f32>,
+}
+
+/// How strongly each input image shows up from each rendered camera.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrossTalk {
+    /// Input view names (matrix columns).
+    pub columns: Vec<String>,
+    pub rows: Vec<CrossTalkRow>,
+    /// Per column: mean structure score of the other input images against
+    /// this one — the "unrelated" floor of `visibility`.
+    pub floor_score: Vec<f32>,
+    /// Per column: whether the input has enough interior texture to score
+    /// (`metrics::StructureTarget::usable`). Unusable columns read ~0 always.
+    pub usable: Vec<bool>,
+    /// Largest `visibility` at any in-between angle over usable columns.
+    /// Indicative only: the score finds interior structure even when shifted,
+    /// foreshortened or mirrored and ignores colour/silhouette, but on the
+    /// fruits demo unrelated cells scatter by about ±0.2, and it ignores
+    /// amplitude (a faint ghost scores like a solid one).
+    pub max_leak_mid: Option<f32>,
 }
 
 /// RGBA8 image, straight alpha.

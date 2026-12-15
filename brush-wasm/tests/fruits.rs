@@ -157,6 +157,27 @@ async fn fruits_fast_preset() {
         );
         assert!(v.psnr.unwrap() > 15.0 && v.mask_iou.unwrap() > 0.8);
     }
+    for s in m.sweet_spots.as_ref().expect("sweet spots") {
+        let fmt = |v: &[f32]| v.iter().map(|x| format!("{x:.2}")).collect::<Vec<_>>().join(" ");
+        eprintln!(
+            "  sweet spot {:7} width {:?}° (-{:?} / +{:?}), effective {:?}°\n    - {}\n    + {}",
+            s.name, s.width_deg, s.half_width_minus_deg, s.half_width_plus_deg, s.effective_width_deg,
+            fmt(&s.visibility_minus), fmt(&s.visibility_plus)
+        );
+        // Ordering only (widths vary between GPU runs): fruit photos are
+        // textured, and visibility must fall from the sweet spot to ±45°.
+        assert!(s.reliable && s.effective_width_deg.is_some(), "{}", s.name);
+        assert!(s.visibility_minus[0] > s.visibility_minus[9] && s.visibility_plus[0] > s.visibility_plus[9]);
+    }
+    let ct = m.crosstalk.as_ref().expect("crosstalk matrix");
+    print_crosstalk(ct);
+    assert_eq!(ct.rows.len(), 6, "3 sweet spots + 3 midpoints");
+    // At every sweet spot the own image must beat every other image.
+    for (i, row) in ct.rows.iter().take(3).enumerate() {
+        for j in (0..3).filter(|&j| j != i) {
+            assert!(row.score[i] > row.score[j], "{}: {:?}", row.label, row.score);
+        }
+    }
 
     // Deterministic reconstruction-loss parts at the last stage, averaged over
     // fixed backgrounds (same definition as python_fast_baseline.py).
@@ -352,4 +373,138 @@ async fn fruits_high_hybrid_like_worker() {
         }
         eprintln!("[{job}] ok");
     }
+}
+
+fn print_crosstalk(ct: &mvsplat_wasm::types::CrossTalk) {
+    eprintln!("  cross-talk visibility (0 = like an unrelated input, 1 = like its sweet spot):");
+    eprintln!("  {:>16} {}", "", ct.columns.iter().map(|c| format!("{c:>8}")).collect::<String>());
+    for r in &ct.rows {
+        let cells: String = r.visibility.iter().map(|v| format!("{v:>8.3}")).collect();
+        eprintln!("  {:>9} {:>5.0}° {cells}", r.label, r.yaw_deg);
+    }
+    eprintln!(
+        "  floor score {:?}  max leak mid {:?}",
+        ct.floor_score, ct.max_leak_mid
+    );
+}
+
+/// Diagnostic (prints only, no thresholds): contact sheets of the trained
+/// fruits at yaw 0..120° for `Staggered` vs `Shell`, plus a yaw sweep around
+/// Apfel's sweet spot scored with the cross-talk metric. Writes PNGs to
+/// `$CROSSTALK_OUT` (default: system temp dir). Run with `--ignored --nocapture`.
+#[tokio::test]
+#[ignore]
+async fn crosstalk_diagnostics() {
+    use mvsplat_wasm::{metrics::CrossTalkRender, train::composite_checker_rgb24, types::CrossTalkKind};
+    let out = std::env::var("CROSSTALK_OUT").unwrap_or_else(|_| std::env::temp_dir().display().to_string());
+    let (device, _) = init_device().await.unwrap();
+    const SIZE: u32 = 256;
+    // Repeat runs: GPU training is not bit-deterministic, so widths scatter.
+    for (style, run) in [Style::Staggered, Style::Shell].into_iter().flat_map(|s| (0..3).map(move |r| (s, r))) {
+        let settings = TrainSettings { style, ..TrainSettings::fast() };
+        let mut t = Trainer::new(device.clone(), &demo_views(), settings.clone()).await.unwrap();
+        while !t.step(10).await.unwrap().done {}
+        let t0 = now_ms();
+        let m = t.evaluate().await.unwrap();
+        let eval_ms = now_ms() - t0;
+        eprintln!("{style:?} run {run}: evaluate {eval_ms:.0} ms, max leak mid {:?}", m.crosstalk.as_ref().unwrap().max_leak_mid);
+        for sp in m.sweet_spots.as_ref().unwrap() {
+            let fmt = |v: &[f32]| v.iter().map(|x| format!("{x:>5.2}")).collect::<String>();
+            eprintln!(
+                "  {:7} width {:>5.1}°  effective {:>5.1}°   - {}",
+                sp.name,
+                sp.width_deg.unwrap_or(f32::NAN),
+                sp.effective_width_deg.unwrap_or(f32::NAN),
+                fmt(&sp.visibility_minus)
+            );
+        }
+        if run > 0 {
+            continue;
+        }
+
+        // Contact sheet: around Apfel (-30..30), then towards Banane (60, 90, 100, 110, 120).
+        let yaws: Vec<f64> = vec![-30.0, -15.0, 0.0, 15.0, 30.0, 60.0, 90.0, 100.0, 110.0, 120.0];
+        let s = SIZE as usize;
+        let mut sheet = vec![0u8; s * s * yaws.len() * 3];
+        for (k, &yaw) in yaws.iter().enumerate() {
+            let rgb = composite_checker_rgb24(&t.render_orbit(0, yaw, 0.0, SIZE).await.unwrap(), s);
+            for y in 0..s {
+                let dst = (y * s * yaws.len() + k * s) * 3;
+                sheet[dst..dst + s * 3].copy_from_slice(&rgb[y * s * 3..(y + 1) * s * 3]);
+            }
+        }
+        let path = format!("{out}/crosstalk_{style:?}.png");
+        let file = std::fs::File::create(&path).unwrap();
+        let mut enc = png::Encoder::new(std::io::BufWriter::new(file), (s * yaws.len()) as u32, SIZE);
+        enc.set_color(png::ColorType::Rgb);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header().unwrap().write_image_data(&sheet).unwrap();
+        eprintln!("{style:?}: wrote {path}");
+        print_crosstalk(m.crosstalk.as_ref().unwrap());
+
+        // Sweep around Apfel (yaw 0) at the last stage resolution.
+        let targets = t.stage_targets(settings.stages.len() - 1).to_vec();
+        let res = targets[0].res as u32;
+        let mut renders = Vec::new();
+        for (i, yaw) in [0.0, 120.0, 240.0].into_iter().enumerate() {
+            renders.push(CrossTalkRender {
+                label: targets[i].name.clone(),
+                kind: CrossTalkKind::Sweet,
+                yaw_deg: yaw as f32,
+                pitch_deg: 0.0,
+                pixels: t.render_orbit(i, yaw, 0.0, res).await.unwrap(),
+            });
+        }
+        for d in [2.0, 5.0, 10.0, 20.0, 30.0, 45.0, 60.0] {
+            renders.push(CrossTalkRender {
+                label: format!("+{d}"),
+                kind: CrossTalkKind::Mid,
+                yaw_deg: d as f32,
+                pitch_deg: 0.0,
+                pixels: t.render_orbit(0, d, 0.0, res).await.unwrap(),
+            });
+        }
+        let ct = mvsplat_wasm::metrics::crosstalk(&renders, &[0, 1, 2], &targets);
+        print_crosstalk(&ct);
+    }
+}
+
+/// Calibration of the cross-talk score on synthetic renders of Apfel (CPU
+/// only, prints): what does a cloud of the right colour score vs. a real but
+/// slightly misaligned ghost? Run with `--ignored --nocapture`.
+#[test]
+#[ignore]
+fn crosstalk_calibration() {
+    use mvsplat_wasm::{metrics::{CrossTalkRender, crosstalk}, types::CrossTalkKind};
+    let views = demo_views();
+    let crops: Vec<_> = views.iter().map(|v| ingest::load_and_crop(v, None).unwrap()).collect();
+    let targets = ingest::prepare_views(&crops, 256);
+    let r = targets[0].res;
+    let render = |f: &dyn Fn(usize, usize) -> ([f32; 3], f32)| -> Vec<f32> {
+        (0..r * r).flat_map(|i| { let (c, a) = f(i % r, i / r); [c[0] * a, c[1] * a, c[2] * a, a] }).collect()
+    };
+    let px = |t: &ingest::TargetView, x: usize, y: usize| -> ([f32; 3], f32) {
+        let i = y * r + x;
+        ([t.rgb[i * 3], t.rgb[i * 3 + 1], t.rgb[i * 3 + 2]], t.alpha[i])
+    };
+    let a = &targets[0];
+    let (mut mean, mut cnt) = ([0f32; 3], 0f32);
+    for i in (0..r * r).filter(|&i| a.alpha[i] >= 0.5) {
+        for c in 0..3 { mean[c] += a.rgb[i * 3 + c]; }
+        cnt += 1.0;
+    }
+    let mean = mean.map(|v| v / cnt);
+    let mut rows: Vec<CrossTalkRender> = targets
+        .iter()
+        .map(|t| CrossTalkRender { label: t.name.clone(), kind: CrossTalkKind::Sweet, yaw_deg: 0.0, pitch_deg: 0.0, pixels: render(&|x, y| px(t, x, y)) })
+        .collect();
+    let mut add = |label: &str, pixels: Vec<f32>| rows.push(CrossTalkRender { label: label.into(), kind: CrossTalkKind::Mid, yaw_deg: 0.0, pitch_deg: 0.0, pixels });
+    add("black", render(&|_, _| ([0.0; 3], 0.0)));
+    add("meanfill", render(&|x, y| (mean, px(a, x, y).1)));
+    add("shift8", render(&|x, y| px(a, x.saturating_sub(8), y)));
+    add("shift24", render(&|x, y| px(a, x.saturating_sub(24), y)));
+    add("mirror", render(&|x, y| px(a, r - 1 - x, y)));
+    add("squash70", render(&|x, y| { let xs = (r as f32 / 2.0 + (x as f32 - r as f32 / 2.0) / 0.7) as i64; if (0..r as i64).contains(&xs) { px(a, xs as usize, y) } else { ([0.0; 3], 0.0) } }));
+    add("halfalpha", render(&|x, y| { let (c, al) = px(a, x, y); (c, al * 0.5) }));
+    print_crosstalk(&crosstalk(&rows, &[0, 1, 2], &targets));
 }

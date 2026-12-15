@@ -7,6 +7,7 @@ import {
   type JobSettings,
   type JobState,
   type Metrics,
+  type QualityReport,
   type PerViewMetric,
   type UploadResult,
 } from "../api/client";
@@ -155,6 +156,11 @@ class StudioState {
 
   get metrics(): Metrics | null {
     return (this.job?.metrics as Metrics | null | undefined) ?? (this.jobId ? null : (this.demo?.prebuilt_metrics ?? null));
+  }
+
+  /** Sweet-spot widths and cross-talk of the finished job (none for the demo or PyTorch jobs). */
+  get quality(): QualityReport | null {
+    return this.job?.quality ?? null;
   }
 
   get perViewMetrics(): { name: string; psnr: number | null; ssim: number | null; mask_iou: number | null; bg_leak: number | null }[] {
