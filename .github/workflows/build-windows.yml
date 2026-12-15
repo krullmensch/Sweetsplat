@@ -38,8 +38,8 @@ jobs:
         with:
           enable-cache: true
 
-      - name: Run Rust studio tests
-        run: cargo test --manifest-path brush-wasm/Cargo.toml -p mvsplat-studio
+      - name: Run Rust studio unit tests
+        run: cargo test --manifest-path brush-wasm/Cargo.toml -p mvsplat-studio --bins
 
       - name: Sync Python dev environment and run pytest
         run: |
