@@ -1,6 +1,8 @@
 //! `mvsplat-studio`: native desktop shell for the multi-view 3DGS studio and a
 //! native Brush/Metal trainer and video renderer driven by the Python backend.
 
+#![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
+
 mod app;
 mod backend;
 mod cli_common;

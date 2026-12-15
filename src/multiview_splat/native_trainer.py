@@ -24,6 +24,7 @@ DEFAULT_NATIVE_BIN = PROJECT_ROOT / "brush-wasm" / "target" / "release" / _BIN_N
 
 PROBE_TIMEOUT_SEC = 10.0
 STDERR_TAIL_LINES = 50
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 _probe_cache: dict[tuple[str, int], dict[str, Any]] = {}
 _probe_lock = threading.Lock()
@@ -82,6 +83,7 @@ def probe_native_brush(binary: Path | str | None = None, force: bool = False) ->
             text=True,
             timeout=PROBE_TIMEOUT_SEC,
             stdin=subprocess.DEVNULL,
+            creationflags=_NO_WINDOW,
         )
         if proc.returncode != 0:
             tail = (proc.stderr or proc.stdout or "").strip().splitlines()[-1:]
@@ -225,6 +227,7 @@ def run_native_brush_training(
         stderr=subprocess.PIPE,
         text=True,
         bufsize=1,
+        creationflags=_NO_WINDOW,
     )
 
     stderr_tail: deque[str] = deque(maxlen=STDERR_TAIL_LINES)
