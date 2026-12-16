@@ -11,6 +11,7 @@
   const done = $derived(studio.job?.status === "done" && !!studio.jobId);
   const rows = $derived(studio.perViewMetrics);
   const previews = $derived(studio.previews);
+  const sweetSpots = $derived(studio.quality?.sweet_spots ?? []);
 
   function link(name: string, coord?: "yup" | "colmap"): string {
     return studio.artifactUrl(name, coord);
@@ -75,6 +76,41 @@
               </tr>
             </tfoot>
           {/if}
+        </table>
+      </div>
+    </section>
+  {/if}
+
+  {#if sweetSpots.length}
+    <section class="flex flex-col gap-2">
+      <span class={ui.label}>Sweet Spot</span>
+      <p class="text-[11px] leading-relaxed text-zinc-500">
+        Winkelbereich, in dem das Bild erkennbar bleibt (Fläche unter der Sichtbarkeitskurve). Kleiner heißt: Das Bild erscheint nur an seinem Winkel.
+      </p>
+      <div class="overflow-hidden rounded-md border border-white/10">
+        <table class="w-full text-[12px] tabular-nums">
+          <thead class="bg-[#111114] text-[10px] uppercase tracking-[0.06em] text-zinc-500">
+            <tr>
+              <th class="px-2 py-1.5 text-left font-medium">Ansicht</th>
+              <th class="px-2 py-1.5 text-right font-medium">Breite</th>
+              <th class="px-2 py-1.5 text-right font-medium" title="Anteil der Breite zur negativen Drehrichtung">−</th>
+              <th class="px-2 py-1.5 text-right font-medium" title="Anteil der Breite zur positiven Drehrichtung">+</th>
+            </tr>
+          </thead>
+          <tbody>
+            {#each sweetSpots as s (s.name)}
+              <tr class="border-t border-white/[0.06] text-zinc-200">
+                <td class="max-w-24 truncate px-2 py-1.5 text-zinc-300">{s.name}</td>
+                {#if s.reliable}
+                  <td class="px-2 py-1.5 text-right">{fmt(s.effective_width_deg, 0)}°</td>
+                  <td class="px-2 py-1.5 text-right text-zinc-400">{fmt(s.effective_half_width_minus_deg, 0)}°</td>
+                  <td class="px-2 py-1.5 text-right text-zinc-400">{fmt(s.effective_half_width_plus_deg, 0)}°</td>
+                {:else}
+                  <td colspan="3" class="px-2 py-1.5 text-right text-zinc-500">zu wenig Struktur</td>
+                {/if}
+              </tr>
+            {/each}
+          </tbody>
         </table>
       </div>
     </section>

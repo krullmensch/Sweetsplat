@@ -29,7 +29,7 @@ use crate::cli_common::{
 
 /// Bytes of ffmpeg stderr kept for error messages.
 const STDERR_TAIL: usize = 4096;
-const FFMPEG_FALLBACKS: [&str; 2] = ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"];
+const FFMPEG_FALLBACKS: [&str; 3] = ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"];
 
 // ---------------------------------------------------------------------------
 // Spec (snake_case, as written by the Python backend)
@@ -217,7 +217,7 @@ fn find_on_path(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&path).map(|d| d.join(name)).find(|p| is_executable(p))
 }
 
-/// `spec.ffmpeg_bin`, else `ffmpeg` on PATH, else the Homebrew locations.
+/// `spec.ffmpeg_bin`, else `ffmpeg` (`ffmpeg.exe` on Windows) on PATH, else the Homebrew locations.
 pub fn resolve_ffmpeg(explicit: Option<&Path>) -> Result<PathBuf, String> {
     if let Some(p) = explicit {
         return if is_executable(p) {
@@ -226,7 +226,8 @@ pub fn resolve_ffmpeg(explicit: Option<&Path>) -> Result<PathBuf, String> {
             Err(format!("ffmpeg not found (or not executable) at {}", p.display()))
         };
     }
-    find_on_path("ffmpeg")
+    let ffmpeg_name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+    find_on_path(ffmpeg_name)
         .or_else(|| FFMPEG_FALLBACKS.iter().map(PathBuf::from).find(|p| is_executable(p)))
         .ok_or_else(|| "ffmpeg not found (install it, e.g. `brew install ffmpeg`, or set ffmpeg_bin).".into())
 }
@@ -280,6 +281,12 @@ impl Ffmpeg {
         // ffmpeg ourselves (abort + temp cleanup) instead of racing its death.
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
         let mut child = cmd.spawn().map_err(|e| format!("cannot start {}: {e}", bin.display()))?;
         let stdin = child.stdin.take();
         let Some(mut err) = child.stderr.take() else {
@@ -680,11 +687,15 @@ mod tests {
     #[test]
     fn ffmpeg_resolution() {
         assert!(resolve_ffmpeg(Some(Path::new("/nonexistent/ffmpeg"))).unwrap_err().contains("not found"));
-        // A plain, non-executable file is not an ffmpeg.
-        let f = std::env::temp_dir().join(format!("mvsplat-fake-ffmpeg-{}", std::process::id()));
-        fs::write(&f, b"").unwrap();
-        assert!(resolve_ffmpeg(Some(&f)).is_err());
-        fs::remove_file(&f).unwrap();
+        assert!(resolve_ffmpeg(Some(&std::env::temp_dir())).is_err());
+        // On Unix, a plain non-executable file is not an ffmpeg.
+        #[cfg(unix)]
+        {
+            let f = std::env::temp_dir().join(format!("mvsplat-fake-ffmpeg-{}", std::process::id()));
+            fs::write(&f, b"").unwrap();
+            assert!(resolve_ffmpeg(Some(&f)).is_err());
+            fs::remove_file(&f).unwrap();
+        }
     }
 
     #[test]

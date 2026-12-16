@@ -25,7 +25,8 @@ use crate::ply;
 use crate::rng::Rng;
 use crate::sh::{eval_bases, num_bases};
 use crate::types::{
-    BgMode, Metrics, PlyCoord, RenderedImage, StepReport, TrainPlan, TrainSettings, ViewInput,
+    BgMode, CrossTalkKind, Metrics, PlyCoord, RenderedImage, StepReport, TrainPlan, TrainSettings,
+    ViewInput,
 };
 use crate::visual_hull::{self, InitConfig, InitStats};
 
@@ -282,6 +283,39 @@ impl ViewPose {
             self.weight,
         )
     }
+}
+
+/// Cameras of the cross-talk matrix: every input view (sweet spot) plus the
+/// midpoint of each arc between yaw-neighbouring views (wrapping at 360°, so
+/// two views give two midpoints, one per arc). Pitch, distance and FOV are
+/// averaged between the two neighbours. Arcs under 1° are skipped.
+fn crosstalk_poses(poses: &[ViewPose]) -> Vec<(ViewPose, CrossTalkKind)> {
+    let mut out: Vec<(ViewPose, CrossTalkKind)> =
+        poses.iter().map(|p| (p.clone(), CrossTalkKind::Sweet)).collect();
+    let mut order: Vec<usize> = (0..poses.len()).collect();
+    let norm = |y: f64| y.rem_euclid(360.0);
+    order.sort_by(|&a, &b| norm(poses[a].yaw_deg).total_cmp(&norm(poses[b].yaw_deg)));
+    for (k, &a) in order.iter().enumerate() {
+        let b = order[(k + 1) % order.len()];
+        let (pa, pb) = (&poses[a], &poses[b]);
+        let mut arc = norm(pb.yaw_deg) - norm(pa.yaw_deg);
+        if k + 1 == order.len() {
+            arc += 360.0; // closing arc from the largest yaw back to the smallest
+        }
+        if arc < 1.0 {
+            continue;
+        }
+        let mid = ViewPose {
+            name: format!("{}|{}", pa.name, pb.name),
+            yaw_deg: norm(norm(pa.yaw_deg) + arc / 2.0),
+            pitch_deg: (pa.pitch_deg + pb.pitch_deg) / 2.0,
+            distance: (pa.distance + pb.distance) / 2.0,
+            fov_deg: (pa.fov_deg + pb.fov_deg) / 2.0,
+            weight: 0.0,
+        };
+        out.push((mid, CrossTalkKind::Mid));
+    }
+    out
 }
 
 pub struct Trainer {
@@ -828,7 +862,20 @@ impl Trainer {
         if index >= self.poses.len() {
             return Err(format!("View index {index} out of range."));
         }
-        let cam = self.poses[index].camera(size).to_brush();
+        self.render_pose(&self.poses[index], size).await
+    }
+
+    /// Float `[H, W, 4]` render (black background) with view `index`'s
+    /// distance and FOV but the given yaw/pitch (diagnostics, sweet-spot sweeps).
+    pub async fn render_orbit(&self, index: usize, yaw_deg: f64, pitch_deg: f64, size: u32) -> Result<Vec<f32>, String> {
+        let base = self.poses.get(index).ok_or_else(|| format!("View index {index} out of range."))?;
+        let pose = ViewPose { yaw_deg, pitch_deg, ..base.clone() };
+        self.render_pose(&pose, size).await
+    }
+
+    /// Float `[H, W, 4]` render (black background) from an arbitrary pose.
+    async fn render_pose(&self, pose: &ViewPose, size: u32) -> Result<Vec<f32>, String> {
+        let cam = pose.camera(size).to_brush();
         let splats = make_splats(self.transforms.clone(), self.sh.clone(), self.opac.clone());
         let (img, _) = render_splats(
             splats,
@@ -870,15 +917,55 @@ impl Trainer {
     pub async fn evaluate(&self) -> Result<Metrics, String> {
         let last = self.settings.stages.len() - 1;
         let res = self.settings.stages[last].resolution;
-        let mut per_view = Vec::with_capacity(self.poses.len());
-        for (i, target) in self.stage_views[last].iter().enumerate() {
-            let px = self.render_raw(i, res).await?;
-            per_view.push(metrics::evaluate_view(&px, target));
+        let targets = &self.stage_views[last];
+        let mut renders = Vec::new();
+        for (pose, kind) in crosstalk_poses(&self.poses) {
+            let pixels = self.render_pose(&pose, res).await?;
+            renders.push(metrics::CrossTalkRender {
+                label: pose.name.clone(),
+                kind,
+                yaw_deg: pose.yaw_deg as f32,
+                pitch_deg: pose.pitch_deg as f32,
+                pixels,
+            });
+        }
+        // `crosstalk_poses` lists the sweet spots first, in input order.
+        let per_view = targets
+            .iter()
+            .zip(&renders)
+            .map(|(target, r)| metrics::evaluate_view(&r.pixels, target))
+            .collect();
+        let sweet_index: Vec<usize> = (0..targets.len()).collect();
+        let st: Vec<metrics::StructureTarget> = targets.iter().map(metrics::StructureTarget::new).collect();
+        let floor = metrics::structure_floor(targets, &st);
+        let crosstalk = Some(metrics::crosstalk_with(&renders, &sweet_index, targets, &st, &floor));
+
+        let offsets = metrics::SWEEP_OFFSETS_DEG;
+        let mut sweet_spots = Vec::with_capacity(targets.len());
+        for (i, target) in targets.iter().enumerate() {
+            let p = &self.poses[i];
+            let (mut minus, mut plus) = (Vec::new(), Vec::new());
+            for d in offsets {
+                minus.push(self.render_orbit(i, p.yaw_deg - d as f64, p.pitch_deg, res).await?);
+                plus.push(self.render_orbit(i, p.yaw_deg + d as f64, p.pitch_deg, res).await?);
+            }
+            sweet_spots.push(metrics::sweet_spot(
+                target,
+                &st[i],
+                p.yaw_deg as f32,
+                floor[i],
+                &renders[i].pixels,
+                &offsets,
+                &minus,
+                &plus,
+            ));
         }
         Ok(Metrics {
             per_view,
             num_splats: self.num_splats as u32,
             elapsed_ms: self.elapsed_ms,
+            crosstalk,
+            sweet_spots: Some(sweet_spots),
         })
     }
 
@@ -1034,5 +1121,50 @@ mod tests {
         assert_eq!(opaque, vec![153, 51, 255]);
         let half = composite_checker_rgb24(&[0.3, 0.0, 0.0, 0.5], 1);
         assert_eq!(half, vec![quantize(0.3 + 0.09), quantize(0.09), quantize(0.09)]);
+    }
+}
+
+#[cfg(test)]
+mod crosstalk_pose_tests {
+    use super::*;
+
+    fn pose(name: &str, yaw: f64, pitch: f64) -> ViewPose {
+        ViewPose { name: name.into(), yaw_deg: yaw, pitch_deg: pitch, distance: 2.4, fov_deg: 48.0, weight: 1.0 }
+    }
+
+    fn mids(poses: &[ViewPose]) -> Vec<(String, f64, f64)> {
+        crosstalk_poses(poses)
+            .into_iter()
+            .filter(|(_, k)| *k == CrossTalkKind::Mid)
+            .map(|(p, _)| (p.name, p.yaw_deg, p.pitch_deg))
+            .collect()
+    }
+
+    #[test]
+    fn three_views_wrap_around() {
+        let p = [pose("A", 0.0, 0.0), pose("B", 240.0, 0.0), pose("C", 120.0, 0.0)];
+        let all = crosstalk_poses(&p);
+        // Sweet spots first, in input order.
+        assert_eq!(all.iter().take(3).map(|(p, _)| p.name.as_str()).collect::<Vec<_>>(), ["A", "B", "C"]);
+        let m = mids(&p);
+        assert_eq!(m.len(), 3);
+        assert_eq!((m[0].0.as_str(), m[0].1), ("A|C", 60.0));
+        assert_eq!((m[1].0.as_str(), m[1].1), ("C|B", 180.0));
+        assert_eq!((m[2].0.as_str(), m[2].1), ("B|A", 300.0));
+    }
+
+    #[test]
+    fn two_views_give_both_arcs_and_average_pitch() {
+        let m = mids(&[pose("A", -30.0, 0.0), pose("B", 60.0, 20.0)]);
+        assert_eq!(m.len(), 2);
+        assert_eq!((m[0].0.as_str(), m[0].1, m[0].2), ("B|A", 195.0, 10.0));
+        assert_eq!((m[1].0.as_str(), m[1].1, m[1].2), ("A|B", 15.0, 10.0));
+    }
+
+    #[test]
+    fn coincident_yaws_are_skipped() {
+        let m = mids(&[pose("A", 0.0, 0.0), pose("Top", 0.0, 80.0)]);
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[0].1, 180.0);
     }
 }

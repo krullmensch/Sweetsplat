@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import queue
 import re
@@ -79,6 +80,7 @@ JOB_ARTIFACT_FILES: dict[str, str] = {
     "turntable_strip.png": "image/png",
     "turntable.gif": "image/gif",
     "cameras.json": "application/json",
+    "quality.json": "application/json",
 }
 
 _ply_convert_lock = threading.Lock()
@@ -295,6 +297,8 @@ class Job:
     finished_at: float | None = None
     vh_coverage_pct: Any = None
     metrics: dict[str, Any] | None = None
+    # Sweet-spot widths + cross-talk matrix (native Brush trainer only).
+    quality: dict[str, Any] | None = None
     error: str | None = None
     history: list[dict[str, Any]] = field(default_factory=list)
     snapshot_ply_yup_url: str | None = None
@@ -319,6 +323,7 @@ class Job:
             "elapsed_sec": round(elapsed, 2),
             "vh_coverage_pct": self.vh_coverage_pct,
             "metrics": self.metrics,
+            "quality": self.quality,
             "error": self.error,
             "history": list(self.history),
             "snapshot_ply_yup_url": self.snapshot_ply_yup_url,
@@ -655,7 +660,7 @@ class JobManager:
                 job.artifacts["snapshot_stage1_ply_yup"] = job.snapshot_ply_yup_url
                 self._publish(job, "snapshot")
 
-        init_stats, final_metrics = run_native_brush_training(
+        init_stats, final_metrics, quality = run_native_brush_training(
             Path(binary),
             cfg,
             job.out_dir,
@@ -680,11 +685,16 @@ class JobManager:
             init_stats=init_stats,
             device=select_device("auto")[0],
         )
-        self._finalize_artifacts(job, final_metrics)
+        self._finalize_artifacts(job, final_metrics, quality)
 
-    def _finalize_artifacts(self, job: Job, metrics: dict[str, Any]) -> None:
+    def _finalize_artifacts(self, job: Job, metrics: dict[str, Any], quality: dict[str, Any] | None = None) -> None:
+        if quality is not None:
+            (job.out_dir / "quality.json").write_text(json.dumps(quality, indent=2), encoding="utf-8")
         with self._lock:
             job.metrics = metrics
+            job.quality = quality
+            if quality is not None:
+                job.artifacts["quality_json"] = artifact_url(job.job_id, "quality.json")
             job.artifacts.update(
                 {
                     "scene_ply": artifact_url(job.job_id, "scene.ply", "colmap"),

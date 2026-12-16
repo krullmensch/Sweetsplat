@@ -5,6 +5,7 @@ import type {
   JobState,
   JobViewInput,
   Metrics as StudioMetrics,
+  QualityReport as StudioQuality,
   UploadResult,
 } from "../api/client";
 import {
@@ -90,6 +91,44 @@ function toStudioMetrics(m: Metrics): StudioMetrics {
     out[v.name] = { psnr_fg: v.psnr, ssim: v.ssim, mask_iou: v.maskIou, bg_leak_mean: v.bgLeak };
   }
   return out;
+}
+
+/** WASM camelCase quality -> the server's snake_case `quality` block. */
+function toStudioQuality(m: Metrics): StudioQuality | null {
+  if (!m.sweetSpots && !m.crosstalk) return null;
+  return {
+    sweet_spots:
+      m.sweetSpots?.map((s) => ({
+        name: s.name,
+        yaw_deg: s.yawDeg,
+        reliable: s.reliable,
+        effective_width_deg: s.effectiveWidthDeg,
+        effective_half_width_minus_deg: s.effectiveHalfWidthMinusDeg,
+        effective_half_width_plus_deg: s.effectiveHalfWidthPlusDeg,
+        width_deg: s.widthDeg,
+        half_width_minus_deg: s.halfWidthMinusDeg,
+        half_width_plus_deg: s.halfWidthPlusDeg,
+        offsets_deg: s.offsetsDeg,
+        visibility_minus: s.visibilityMinus,
+        visibility_plus: s.visibilityPlus,
+      })) ?? null,
+    crosstalk: m.crosstalk
+      ? {
+          columns: m.crosstalk.columns,
+          usable: m.crosstalk.usable,
+          floor_score: m.crosstalk.floorScore,
+          max_leak_mid: m.crosstalk.maxLeakMid,
+          rows: m.crosstalk.rows.map((r) => ({
+            label: r.label,
+            kind: r.kind,
+            yaw_deg: r.yawDeg,
+            pitch_deg: r.pitchDeg,
+            score: r.score,
+            visibility: r.visibility,
+          })),
+        }
+      : null,
+  };
 }
 
 /** Runs the WASM trainer in a module Web Worker. Makes no `/api` requests. */
@@ -378,6 +417,7 @@ export class BrowserEngine implements TrainingEngine {
           return { name: `${p.name}.png`, label: p.name, url: u };
         });
         const metrics = toStudioMetrics(msg.metrics);
+        const quality = toStudioQuality(msg.metrics);
         const cams = {
           ply_coord_system: "colmap",
           num_splats: msg.metrics.numSplats,
@@ -394,8 +434,9 @@ export class BrowserEngine implements TrainingEngine {
           num_splats: msg.metrics.numSplats,
           elapsed_sec: msg.metrics.elapsedMs / 1000,
           metrics,
+          quality,
         };
-        this.emit("done", { status: "done", metrics, num_splats: msg.metrics.numSplats, elapsed_sec: msg.metrics.elapsedMs / 1000 });
+        this.emit("done", { status: "done", metrics, quality, num_splats: msg.metrics.numSplats, elapsed_sec: msg.metrics.elapsedMs / 1000 });
         this.active = null;
         break;
       }

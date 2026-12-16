@@ -1,0 +1,162 @@
+name: Build Windows Standalone
+
+on:
+  push:
+    branches:
+      - main
+      - 'build/**'
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: brush-wasm
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Run Rust studio unit tests
+        run: cargo test --manifest-path brush-wasm/Cargo.toml -p mvsplat-studio --bins
+
+      - name: Sync Python dev environment and run pytest
+        run: |
+          uv sync --python 3.12 --extra dev
+          uv run pytest -q
+
+      - name: Build portable standalone Windows bundle
+        run: pwsh -File scripts/build-windows.ps1 -Standalone -SkipProbe
+
+      - name: Smoke-test extracted standalone zip
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Get-ChildItem -Path (Join-Path "dist-app" "Sweetsplat-*-windows-x86_64.zip") | Select-Object -First 1
+          if (-not $zip) { throw "Standalone zip not found in dist-app" }
+          $sizeMB = [math]::Round($zip.Length / 1MB, 2)
+          Write-Host "Artifact: $($zip.Name) (${sizeMB} MB)"
+          if ($zip.Length -ge 600MB) {
+              throw "Zip size ${sizeMB} MB exceeds 600 MB limit"
+          }
+
+          $smokeDir = Join-Path $env:TEMP "sweetsplat-smoke"
+          $dataDir = Join-Path $env:TEMP "sweetsplat-data"
+          if (Test-Path $smokeDir) { Remove-Item -Recurse -Force $smokeDir }
+          if (Test-Path $dataDir) { Remove-Item -Recurse -Force $dataDir }
+          New-Item -ItemType Directory -Force -Path $smokeDir, $dataDir | Out-Null
+
+          tar.exe -x -f $zip.FullName -C $smokeDir
+          if ($LASTEXITCODE -ne 0) { throw "Failed to extract $($zip.FullName)" }
+
+          $bundleRoot = Join-Path $smokeDir "Sweetsplat"
+          $exe = Join-Path $bundleRoot "mvsplat-studio.exe"
+          $py = [System.IO.Path]::Combine($bundleRoot, "app", ".venv", "python.exe")
+          $marker = [System.IO.Path]::Combine($bundleRoot, "app", ".sweetsplat-bundled")
+
+          foreach ($p in @($exe, $py, $marker)) {
+              if (-not (Test-Path $p -PathType Leaf)) { throw "Missing expected file in bundle: $p" }
+          }
+
+          $env:PYTHONNOUSERSITE = "1"
+
+          # 1. Verify embedded Python imports cleanly outside the repo checkout.
+          & $py -c "import torch, multiview_splat, fastapi, uvicorn, PIL, pillow_heif; print('torch', torch.__version__)"
+          if ($LASTEXITCODE -ne 0) { throw "Embedded Python import check failed" }
+
+          # 2. Verify piped stdout/stderr from mvsplat-studio.exe (--version & probe)
+          #    even with windows_subsystem = "windows", plus embedded backend health & UI.
+          $smokeScript = @'
+          import json, os, socket, subprocess, sys, time, urllib.request
+
+          exe, py, data_dir = sys.argv[1], sys.argv[2], sys.argv[3]
+
+          ver = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=30)
+          print("version rc:", ver.returncode, "stdout:", repr(ver.stdout), "stderr:", repr(ver.stderr))
+          assert ver.returncode == 0, f"--version failed: {ver}"
+          assert "mvsplat-studio" in ver.stdout, f"unexpected --version stdout: {ver.stdout!r}"
+
+          probe = subprocess.run([exe, "probe"], capture_output=True, text=True, timeout=30)
+          print("probe rc:", probe.returncode, "stdout:", repr(probe.stdout), "stderr:", repr(probe.stderr))
+          assert probe.stdout.strip(), f"probe produced empty stdout (stderr={probe.stderr!r})"
+          probe_json = json.loads(probe.stdout.strip().splitlines()[-1])
+          assert "ok" in probe_json, f"unexpected probe JSON: {probe_json}"
+
+          sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+          sock.bind(("127.0.0.1", 0))
+          port = sock.getsockname()[1]
+          sock.close()
+
+          env = os.environ.copy()
+          env["PYTHONNOUSERSITE"] = "1"
+          env["PYTHONDONTWRITEBYTECODE"] = "1"
+          env["MVSPLAT_NATIVE_BIN"] = exe
+          proc = subprocess.Popen(
+              [py, "-m", "multiview_splat.cli", "serve", "--host", "127.0.0.1", "--port", str(port), "--storage-dir", data_dir],
+              cwd=data_dir,
+              env=env,
+              stdout=subprocess.PIPE,
+              stderr=subprocess.PIPE,
+              text=True,
+          )
+          try:
+              deadline = time.time() + 45.0
+              health = None
+              while time.time() < deadline:
+                  if proc.poll() is not None:
+                      out, err = proc.communicate(timeout=5)
+                      raise AssertionError(f"backend exited early ({proc.returncode}): {out!r} {err!r}")
+                  try:
+                      with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=2) as resp:
+                          assert resp.status == 200
+                          health = json.loads(resp.read().decode("utf-8"))
+                          break
+                  except Exception:
+                      time.sleep(0.25)
+              assert health is not None and "status" in health, f"health check failed: {health}"
+              print("health:", json.dumps(health))
+
+              with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5) as resp:
+                  assert resp.status == 200
+                  html = resp.read().decode("utf-8", "replace")
+                  assert "<html" in html.lower() or "<!doctype html" in html.lower(), f"unexpected index HTML: {html[:200]!r}"
+              print("UI index served OK, bytes:", len(html))
+          finally:
+              proc.terminate()
+              try:
+                  proc.wait(timeout=10)
+              except subprocess.TimeoutExpired:
+                  proc.kill()
+                  proc.wait(timeout=5)
+          '@
+          $smokeFile = Join-Path $env:TEMP "sweetsplat-smoke-check.py"
+          Set-Content -Path $smokeFile -Value $smokeScript -Encoding UTF8
+          & $py $smokeFile $exe $py $dataDir
+          if ($LASTEXITCODE -ne 0) { throw "Smoke test script failed" }
+
+      - name: Upload portable Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sweetsplat-windows-x86_64
+          path: dist-app/Sweetsplat-*-windows-x86_64.zip
+          if-no-files-found: error

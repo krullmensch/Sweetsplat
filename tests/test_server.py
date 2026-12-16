@@ -530,15 +530,26 @@ for si, st in enumerate(stages):
              yup="snapshot_stage1.yup.ply")
 save_ply(out + "/scene.ply", cloud(), coord_system="colmap")
 emit(event="done", num_splats=8, elapsed_ms=12.5,
-     metrics={{n: {{"psnr_fg": 25.0, "ssim": 0.9, "mask_iou": 0.95, "bg_leak_mean": 0.01}} for n in names}})
+     metrics={{n: {{"psnr_fg": 25.0, "ssim": 0.9, "mask_iou": 0.95, "bg_leak_mean": 0.01}} for n in names}},
+     quality={{"sweet_spots": [{{"name": n, "yaw_deg": 0.0, "reliable": True, "effective_width_deg": 30.0,
+                                "width_deg": 28.0}} for n in names],
+              "crosstalk": {{"columns": names, "max_leak_mid": 0.1, "rows": []}}}})
 """
 
 
 @pytest.fixture()
 def fake_native(tmp_path: Path) -> Path:
-    path = tmp_path / "bin" / "mvsplat-studio"
-    path.parent.mkdir()
-    path.write_text(FAKE_BINARY.format(python=sys.executable), encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    body = FAKE_BINARY.format(python=sys.executable)
+    if os.name == "nt":
+        py_path = bin_dir / "mvsplat-studio.py"
+        py_path.write_text(body, encoding="utf-8")
+        cmd_path = bin_dir / "mvsplat-studio.cmd"
+        cmd_path.write_text(f'@echo off\r\n"{sys.executable}" "%~dp0mvsplat-studio.py" %*\r\n', encoding="utf-8")
+        return cmd_path
+    path = bin_dir / "mvsplat-studio"
+    path.write_text(body, encoding="utf-8")
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
     return path
 
@@ -569,9 +580,13 @@ def test_find_and_probe_native_binary(fake_native: Path, tmp_path: Path, monkeyp
     missing = native_trainer.probe_native_brush(tmp_path / "missing")
     assert missing["available"] is False and missing["error"]
 
-    broken = tmp_path / "broken"
-    broken.write_text("#!/bin/sh\nexit 3\n")
-    broken.chmod(0o755)
+    if os.name == "nt":
+        broken = tmp_path / "broken.cmd"
+        broken.write_text("@exit /b 3\r\n", encoding="utf-8")
+    else:
+        broken = tmp_path / "broken"
+        broken.write_text("#!/bin/sh\nexit 3\n", encoding="utf-8")
+        broken.chmod(0o755)
     bad = native_trainer.probe_native_brush(broken)
     assert bad["available"] is False and "3" in bad["error"]
 
@@ -613,6 +628,10 @@ def test_native_job_end_to_end(native_client: TestClient, device: str) -> None:
     assert st["vh_coverage_pct"] == {"A": 90.0, "B": 90.0}
     assert st["num_splats"] == 8
     assert set(st["metrics"]) == {"A", "B"} and st["metrics"]["A"]["psnr_fg"] == 25.0
+    assert [s["name"] for s in st["quality"]["sweet_spots"]] == ["A", "B"]
+    assert st["quality"]["crosstalk"]["max_leak_mid"] == 0.1
+    q = native_client.get(st["artifacts"]["quality_json"])
+    assert q.status_code == 200 and q.json()["sweet_spots"][0]["effective_width_deg"] == 30.0
     assert st["history"] and st["history"][-1]["stage"] == "stage_2"
     assert st["history"][-1]["resolution"] == 160
     assert st["snapshot_ply_yup_url"] == f"/api/jobs/{job_id}/artifacts/snapshot_stage1.ply?coord=yup"
@@ -666,11 +685,19 @@ def test_brush_device_without_binary_errors(client: TestClient) -> None:
 
 
 def test_run_native_training_reports_trainer_errors(tmp_path: Path) -> None:
-    script = tmp_path / "failing"
-    script.write_text(
-        "#!/bin/sh\necho '{\"event\":\"error\",\"message\":\"boom\"}'\necho oops >&2\nexit 1\n"
-    )
-    script.chmod(0o755)
+    if os.name == "nt":
+        script = tmp_path / "failing.cmd"
+        script.write_text(
+            '@echo {"event":"error","message":"boom"}\r\n@echo oops 1>&2\r\n@exit /b 1\r\n',
+            encoding="utf-8",
+        )
+    else:
+        script = tmp_path / "failing"
+        script.write_text(
+            "#!/bin/sh\necho '{\"event\":\"error\",\"message\":\"boom\"}'\necho oops >&2\nexit 1\n",
+            encoding="utf-8",
+        )
+        script.chmod(0o755)
     from multiview_splat.config import parse_config_dict
 
     cfg = parse_config_dict({"views": [{"image": "a.png", "yaw_deg": 0, "pitch_deg": 0}], "camera": {"preset": "custom"}})
@@ -713,3 +740,27 @@ def test_parent_watchdog_stays_quiet_for_live_pid() -> None:
     fired = threading.Event()
     start_parent_watchdog(os.getpid(), on_parent_dead=fired.set, poll_interval=0.05)
     assert not fired.wait(0.4)
+
+
+def test_parent_watchdog_default_action_terminates_child() -> None:
+    import subprocess
+
+    dead = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead.wait()
+    child = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import time; "
+                "from multiview_splat.cli import start_parent_watchdog; "
+                f"start_parent_watchdog({dead.pid}, poll_interval=0.05); "
+                "time.sleep(10)"
+            ),
+        ],
+        timeout=5.0,
+    )
+    if os.name == "nt":
+        assert child.returncode == 0
+    else:
+        assert child.returncode in (0, -15)

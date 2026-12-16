@@ -112,9 +112,15 @@ fn html_escape(s: &str) -> String {
 }
 
 const BACKEND_ERROR_TITLE: &str = "Backend konnte nicht gestartet werden";
+#[cfg(target_os = "macos")]
 const BACKEND_ERROR_HINT: &str = "Prüfe die Python-Umgebung (<code>uv sync</code> im Projektordner); ⌘R startet das Backend neu.";
+#[cfg(not(target_os = "macos"))]
+const BACKEND_ERROR_HINT: &str = "Prüfe die Python-Umgebung (<code>uv sync</code> im Projektordner); Strg+R startet das Backend neu.";
 const NO_BACKEND_ERROR_TITLE: &str = "Studio-Oberfläche nicht erreichbar";
+#[cfg(target_os = "macos")]
 const NO_BACKEND_ERROR_HINT: &str = "Gestartet mit <code>--no-backend</code>: Prüfe <code>--dev-url</code> / <code>--port</code> und ob der externe Server läuft; ⌘R versucht es erneut.";
+#[cfg(not(target_os = "macos"))]
+const NO_BACKEND_ERROR_HINT: &str = "Gestartet mit <code>--no-backend</code>: Prüfe <code>--dev-url</code> / <code>--port</code> und ob der externe Server läuft; Strg+R versucht es erneut.";
 
 #[cfg(test)]
 fn error_html(message: &str) -> String {
@@ -218,12 +224,19 @@ fn build_menu(devtools_enabled: bool) -> (Menu, MenuIds) {
     let menu = Menu::new();
     let app_menu = Submenu::new("Sweetsplat", true);
     let quit = MenuItem::new("Sweetsplat beenden", true, "CmdOrCtrl+Q".parse::<Accelerator>().ok());
+    #[cfg(target_os = "macos")]
     let _ = app_menu.append_items(&[
         &PredefinedMenuItem::about(None, None),
         &PredefinedMenuItem::separator(),
         &PredefinedMenuItem::hide(None),
         &PredefinedMenuItem::hide_others(None),
         &PredefinedMenuItem::show_all(None),
+        &PredefinedMenuItem::separator(),
+        &quit,
+    ]);
+    #[cfg(not(target_os = "macos"))]
+    let _ = app_menu.append_items(&[
+        &PredefinedMenuItem::about(None, None),
         &PredefinedMenuItem::separator(),
         &quit,
     ]);
@@ -349,12 +362,42 @@ pub fn run(cfg: AppConfig) -> ! {
             std::process::exit(1);
         });
 
+    #[cfg(target_os = "linux")]
+    {
+        use tao::platform::unix::WindowExtUnix;
+        let _ = menu.init_for_gtk_window(window.gtk_window(), window.default_vbox());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use tao::platform::windows::WindowExtWindows;
+        unsafe {
+            let _ = menu.init_for_hwnd_with_theme(window.hwnd(), muda::MenuTheme::Dark);
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    let mut _web_context = {
+        let webview_data_dir = backend::default_bundled_storage_dir()
+            .unwrap_or_else(|| std::env::temp_dir().join("Sweetsplat"))
+            .join("WebView2");
+        let _ = std::fs::create_dir_all(&webview_data_dir);
+        wry::WebContext::new(Some(webview_data_dir))
+    };
+
     let pending: Rc<RefCell<Downloads>> = Rc::default();
     let webview = {
         let pending_start = pending.clone();
         let pending_done = pending.clone();
         let proxy_dl = proxy.clone();
-        WebViewBuilder::new()
+        #[cfg(target_os = "windows")]
+        let builder = {
+            use wry::WebViewBuilderExtWindows;
+            WebViewBuilder::new_with_web_context(&mut _web_context).with_theme(wry::Theme::Dark)
+        };
+        #[cfg(not(target_os = "windows"))]
+        let builder = WebViewBuilder::new();
+        let builder = builder
             .with_background_color((0, 0, 0, 255))
             .with_devtools(devtools_enabled)
             .with_html(SPLASH_HTML)
@@ -373,12 +416,19 @@ pub fn run(cfg: AppConfig) -> ! {
                 } else if let Some(p) = path {
                     let _ = proxy_dl.send_event(UserEvent::DownloadCompleted(p));
                 }
-            })
-            .build(&window)
-            .unwrap_or_else(|e| {
-                eprintln!("mvsplat-studio: cannot create webview: {e}");
-                std::process::exit(1);
-            })
+            });
+        #[cfg(target_os = "linux")]
+        let res = {
+            use tao::platform::unix::WindowExtUnix;
+            use wry::WebViewBuilderExtUnix;
+            builder.build_gtk(window.default_vbox().expect("default gtk vbox"))
+        };
+        #[cfg(not(target_os = "linux"))]
+        let res = builder.build(&window);
+        res.unwrap_or_else(|e| {
+            eprintln!("mvsplat-studio: cannot create webview: {e}");
+            std::process::exit(1);
+        })
     };
 
     let slot = BackendSlot::default();
@@ -388,8 +438,10 @@ pub fn run(cfg: AppConfig) -> ! {
 
     event_loop.run(move |event, _target, control_flow| {
         *control_flow = ControlFlow::Wait;
-        // Keep the menu alive for the lifetime of the loop.
+        // Keep the menu (and Windows WebView2 context) alive for the lifetime of the loop.
         let _ = &menu;
+        #[cfg(target_os = "windows")]
+        let _ = &_web_context;
         match event {
             Event::UserEvent(UserEvent::BackendReady(url)) => {
                 eprintln!("mvsplat-studio: loading {url}");
@@ -462,6 +514,10 @@ mod tests {
         assert!(!h.contains("<script>alert"));
         assert!(h.contains("<pre>"));
         assert!(!error_html("plain").contains("<pre>"));
+        #[cfg(target_os = "macos")]
+        assert!(h.contains("⌘R"));
+        #[cfg(not(target_os = "macos"))]
+        assert!(h.contains("Strg+R"));
         let h = error_html_with_title(NO_BACKEND_ERROR_TITLE, "x", NO_BACKEND_ERROR_HINT);
         assert!(h.contains("--no-backend"));
         assert!(!h.contains("uv sync"));

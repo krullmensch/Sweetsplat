@@ -47,6 +47,7 @@ MAX_TOTAL_FRAMES = 3600
 PROGRESS_EVERY = 5
 PUBLISH_MIN_INTERVAL_SEC = 0.1
 STDERR_TAIL_LINES = 50
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 _FFMPEG_CANDIDATES = ("/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg")
 _CRF = {
@@ -612,6 +613,7 @@ class RenderJobManager:
             stderr=subprocess.PIPE,
             text=True,
             bufsize=1,
+            creationflags=_NO_WINDOW,
         )
         stderr_tail: deque[str] = deque(maxlen=STDERR_TAIL_LINES)
 
@@ -816,6 +818,7 @@ class _FrameSink:
                 stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
+                creationflags=_NO_WINDOW,
             )
             self._err_thread = threading.Thread(target=self._drain, name="mvsplat-ffmpeg-stderr", daemon=True)
             self._err_thread.start()
